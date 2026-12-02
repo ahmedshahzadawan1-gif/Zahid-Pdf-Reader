@@ -1,0 +1,10 @@
+pymupdf
+pillow
+python-pptx
+python-docx
+pdf2docx
+openpyxl
+docx2pdf
+pytesseract
+pyttsx3
+pyinstaller
