@@ -1,7 +1,7 @@
-SETUP.EXE BANANE KA TAREEQA (Python install nahi chahiye)
-1. github.com par free account banayein -> New repository (naam: zahid-pdf-reader, Public).
-2. "uploading an existing file" par click karein. Is folder ki SAARI files drag-drop karein,
-   ".github" folder samet (Explorer mein View > Show > Hidden items on karein). Commit karein.
-3. "Actions" tab -> "Build Zahid Pdf Reader EXE" -> "Run workflow".
-4. 5-7 minute baad us run par click karein -> neeche Artifacts -> "ZahidPdfReader-Setup" download karein.
-5. Zip extract karein -> ZahidPdfReader_Setup.exe double-click -> Next, Next, Install. Ho gaya.
+UPDATE KA TAREEQA (GitHub repository mein)
+1. Repository > Add file > Upload files. In sab ko drag-drop karein (purani files replace ho jayengi):
+   main.py, converters.py, pdfview.py, tools.py, requirements.txt, installer.iss, build_exe.bat
+   aur poora "assets" folder. Commit changes.
+2. .github/workflows/build.yml kholein > pencil icon > purana text delete > naya build.yml ka text paste > Commit.
+3. Actions tab mein build ka intezar (8-12 minute), phir Artifacts > ZahidPdfReader-Setup download.
+4. ZahidPdfReader_Setup.exe chalayein - purane version ke upar install ho jayega.

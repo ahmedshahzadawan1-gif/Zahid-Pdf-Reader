@@ -1,380 +1,569 @@
-"""Zahid Pdf Reader - desktop PDF reader/editor/converter (Tkinter + PyMuPDF)."""
+"""Zahid Pdf Reader  -  professional PDF reader / editor / converter (PySide6 + PyMuPDF)."""
 import os, sys, threading
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
 import fitz
-import converters as cv
+from PySide6.QtCore import Qt, QSize, QPropertyAnimation, QEasingCurve, QTimer
+from PySide6.QtGui import QIcon, QKeySequence, QAction, QColor, QPixmap, QShortcut
+from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+                               QToolButton, QFrame, QStackedWidget, QScrollArea, QSpinBox, QComboBox, QLineEdit,
+                               QFileDialog, QMessageBox, QInputDialog, QSplitter, QListWidget, QListWidgetItem,
+                               QButtonGroup, QStatusBar, QMenu, QColorDialog, QGridLayout, QSizePolicy)
+import qtawesome as qta
+from pdfview import PageView
+from tools import TOOLS, TOOL_BY_ID, ConvertPage, ic
 
 APP = "Zahid Pdf Reader"
-IMG_TYPES = [("Images", "*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff")]
 
 
-class App(tk.Tk):
+def res(rel):
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, rel)
+
+
+QSS = """
+* { font-family: 'Segoe UI', 'Inter', 'Noto Sans', Arial; font-size: 13px; color: #1f2937; }
+QMainWindow, #root { background: #f3f5fb; }
+#topbar { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #4338ca, stop:0.55 #7c3aed, stop:1 #db2777); }
+#topbar QLabel { color: white; }
+#appTitle { font-size: 17px; font-weight: 700; color: white; }
+#fileName { color: rgba(255,255,255,0.88); font-size: 12px; }
+#hamburger { background: rgba(255,255,255,0.14); border: none; border-radius: 10px; }
+#hamburger:hover { background: rgba(255,255,255,0.28); }
+#sidebar { background: #1b1a3a; }
+#sidebar QLabel#secHead { color: #8e8cc4; font-size: 11px; font-weight: 700; letter-spacing: 1px; padding: 14px 18px 4px 18px; }
+#sidebar QPushButton { text-align: left; color: #e7e6ff; background: transparent; border: none; border-radius: 10px;
+                       padding: 9px 12px; margin: 1px 10px; font-size: 13px; }
+#sidebar QPushButton:hover { background: rgba(255,255,255,0.09); }
+#sidebar QPushButton:checked { background: rgba(124,58,237,0.55); color: white; font-weight: 600; }
+#sidebar QScrollArea { background: transparent; border: none; }
+#sidebar QScrollBar:vertical { width: 8px; background: transparent; }
+#sidebar QScrollBar::handle:vertical { background: rgba(255,255,255,0.18); border-radius: 4px; }
+#sidebar QScrollBar::add-line, #sidebar QScrollBar::sub-line { height: 0; }
+#toolbar { background: white; border-bottom: 1px solid #e5e7f1; }
+#toolbar QToolButton { border: none; border-radius: 8px; padding: 5px 8px; font-size: 11px; color: #374151; }
+#toolbar QToolButton:hover { background: #eef0fb; }
+#toolbar QToolButton:checked { background: #e0e7ff; color: #3730a3; font-weight: 600; }
+#toolbar QFrame#sep { background: #e5e7eb; max-width: 1px; min-width: 1px; }
+QLineEdit, QComboBox, QSpinBox { background: white; border: 1px solid #d6d9e8; border-radius: 8px; padding: 5px 9px; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border: 1.5px solid #6366f1; }
+QComboBox::drop-down { border: none; width: 20px; }
+QPushButton#bigBtn { color: white; font-size: 15px; font-weight: 600; padding: 12px 30px; border: none; border-radius: 12px;
+                     background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #4f46e5, stop:1 #9333ea); }
+QPushButton#bigBtn:hover { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #4338ca, stop:1 #7e22ce); }
+QPushButton#bigBtn:disabled { background: #b8bbd6; }
+QPushButton#okBtn { color: white; background: #16a34a; border: none; border-radius: 9px; padding: 9px 18px; font-weight: 600; }
+QPushButton#okBtn:hover { background: #15803d; }
+QPushButton#ghostBtn { color: #4338ca; background: #eef0ff; border: none; border-radius: 9px; padding: 9px 16px; font-weight: 600; }
+QPushButton#ghostBtn:hover { background: #e0e4ff; }
+QPushButton#linkBtn { color: #4f46e5; background: transparent; border: none; text-decoration: underline; padding: 2px 6px; }
+#pageTitle { font-size: 26px; font-weight: 800; color: #111827; }
+#pageSub { font-size: 14px; color: #6b7280; }
+#hint { color: #6b7280; font-size: 12px; }
+#dropzone { background: white; border: 2px dashed #b7bcdc; border-radius: 20px; }
+#dropzone[hover="true"] { border: 2px dashed #7c3aed; background: #f5f0ff; }
+#fileList { background: white; border: 1px solid #e0e3f2; border-radius: 12px; padding: 4px; }
+#resultCard { background: #ecfdf3; border: 1px solid #a7e8c1; border-radius: 16px; padding: 10px; }
+#resultCard[bad="true"] { background: #fef2f2; border: 1px solid #f5b5b5; }
+#resTitle { font-size: 17px; font-weight: 700; }
+QProgressBar { background: #e3e6f6; border: none; border-radius: 4px; }
+QProgressBar::chunk { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #4f46e5, stop:1 #ec4899); border-radius: 4px; }
+#welcome { background: #f3f5fb; }
+#wTitle { font-size: 34px; font-weight: 800; color: #111827; }
+#wSub { font-size: 15px; color: #6b7280; }
+#card { background: white; border: 1px solid #e3e6f4; border-radius: 16px; }
+#card:hover { border: 1px solid #8b5cf6; background: #faf8ff; }
+#thumbs { background: #eceff8; border: none; border-right: 1px solid #dfe3f1; }
+#thumbs::item { padding: 6px; border-radius: 8px; color: #4b5563; }
+#thumbs::item:selected { background: #c7d2fe; color: #1e1b4b; }
+QStatusBar { background: white; color: #6b7280; border-top: 1px solid #e5e7f1; }
+QMenu { background: white; border: 1px solid #dfe3f1; border-radius: 8px; padding: 6px; }
+QMenu::item { padding: 7px 22px; border-radius: 6px; }
+QMenu::item:selected { background: #e0e7ff; color: #3730a3; }
+QScrollBar:vertical { width: 12px; background: transparent; }
+QScrollBar::handle:vertical { background: #b9bfdc; border-radius: 6px; min-height: 40px; margin: 2px; }
+QScrollBar:horizontal { height: 12px; background: transparent; }
+QScrollBar::handle:horizontal { background: #b9bfdc; border-radius: 6px; min-width: 40px; margin: 2px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QToolTip { background: #1f2937; color: white; border: none; padding: 5px 8px; }
+"""
+
+HL_COLORS = [("Yellow", (1, 0.92, 0.15)), ("Green", (0.45, 0.95, 0.45)), ("Pink", (1, 0.55, 0.8)),
+             ("Blue", (0.5, 0.8, 1)), ("Orange", (1, 0.7, 0.3))]
+
+
+class Main(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.title(APP)
-        self.geometry("1200x800")
-        self.doc = None
-        self.path = None
-        self.page_no = 0
-        self.zoom = 1.3
-        self.mode = tk.StringVar(value="select")
-        self.theme = "light"
-        self.undo_stack = []
-        self.hits = []          # search results [(page, rect)]
-        self.hit_i = -1
-        self.start = None
-        self.tkimg = None
+        self.setWindowTitle(APP)
+        self.setWindowIcon(QIcon(res("assets/icon.png")))
+        self.resize(1360, 860)
+        self.setAcceptDrops(True)
+        self.path, self.dirty, self.undo_stack = None, False, []
+        self.pages = {}
         self.speaking = False
-        self._build_menu()
-        self._build_ui()
-        self.bind("<Control-o>", lambda e: self.open_pdf())
-        self.bind("<Control-s>", lambda e: self.save())
-        self.bind("<Control-f>", lambda e: self.search_entry.focus_set())
-        self.bind("<Control-z>", lambda e: self.undo())
-        self.bind("<Left>", lambda e: self.goto(self.page_no - 1))
-        self.bind("<Right>", lambda e: self.goto(self.page_no + 1))
-        self.bind("<F11>", lambda e: self.toggle_fullscreen())
-        self.bind("<Escape>", lambda e: self.attributes("-fullscreen", False))
-        if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
-            self.open_pdf(sys.argv[1])
+        self.theme_i = 0
 
-    # ---------- UI ----------
-    def _build_menu(self):
-        m = tk.Menu(self)
-        f = tk.Menu(m, tearoff=0)
-        f.add_command(label="Open PDF...  Ctrl+O", command=self.open_pdf)
-        f.add_command(label="Save  Ctrl+S", command=self.save)
-        f.add_command(label="Save As...", command=self.save_as)
-        f.add_separator()
-        f.add_command(label="Exit", command=self.destroy)
-        m.add_cascade(label="File", menu=f)
+        self.view = PageView()
+        self.view.modified.connect(self.snapshot)
+        self.view.pageChanged.connect(self.on_page)
+        self.view.zoomChanged.connect(self.on_zoom)
+        self.view.message.connect(lambda m: self.statusBar().showMessage(m, 4000))
 
-        e = tk.Menu(m, tearoff=0)
-        e.add_command(label="Undo  Ctrl+Z", command=self.undo)
-        e.add_command(label="Rotate page", command=self.rotate_page)
-        e.add_command(label="Delete current page", command=self.delete_page)
-        e.add_command(label="Insert pages from another PDF...", command=self.insert_pages)
-        e.add_command(label="Remove all highlights on this page", command=self.clear_highlights)
-        m.add_cascade(label="Edit", menu=e)
+        root = QWidget(); root.setObjectName("root"); self.setCentralWidget(root)
+        v = QVBoxLayout(root); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(0)
+        v.addWidget(self.make_topbar())
+        body = QHBoxLayout(); body.setSpacing(0)
+        self.sidebar = self.make_sidebar()
+        body.addWidget(self.sidebar)
+        self.stack = QStackedWidget()
+        body.addWidget(self.stack, 1)
+        v.addLayout(body, 1)
+        self.stack.addWidget(self.make_reader_page())
+        self.setStatusBar(QStatusBar())
+        self.statusBar().showMessage("Ready")
+        self.statusBar().addPermanentWidget(self.hint_lbl)
+        self.shortcuts()
+        self.show_page("reader")
+        if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]):
+            QTimer.singleShot(100, lambda: self.open_pdf(sys.argv[1]))
 
-        t = tk.Menu(m, tearoff=0)
-        t.add_command(label="Merge PDFs...", command=self.merge)
-        t.add_command(label="Split PDF (each page)...", command=self.split)
-        t.add_separator()
-        t.add_command(label="PDF  →  Word", command=lambda: self.convert_pdf("word"))
-        t.add_command(label="PDF  →  PowerPoint", command=lambda: self.convert_pdf("ppt"))
-        t.add_command(label="PDF  →  Excel", command=lambda: self.convert_pdf("excel"))
-        t.add_separator()
-        t.add_command(label="Word  →  PDF", command=lambda: self.word_convert("pdf"))
-        t.add_command(label="Word  →  Excel", command=lambda: self.word_convert("excel"))
-        t.add_separator()
-        t.add_command(label="Image(s)  →  PDF", command=lambda: self.image_convert("pdf"))
-        t.add_command(label="Image(s)  →  Word", command=lambda: self.image_convert("word"))
-        t.add_command(label="Image(s)  →  PowerPoint", command=lambda: self.image_convert("ppt"))
-        t.add_command(label="Image(s)  →  Excel", command=lambda: self.image_convert("excel"))
-        m.add_cascade(label="Tools", menu=t)
+    # ------------------------------------------------------------ top bar / sidebar
+    def make_topbar(self):
+        bar = QFrame(); bar.setObjectName("topbar"); bar.setFixedHeight(58)
+        h = QHBoxLayout(bar); h.setContentsMargins(14, 0, 18, 0); h.setSpacing(12)
+        self.burger = QToolButton(); self.burger.setObjectName("hamburger"); self.burger.setFixedSize(42, 42)
+        self.burger.setIcon(ic("mdi6.menu", "#ffffff")); self.burger.setIconSize(QSize(26, 26))
+        self.burger.setCursor(Qt.PointingHandCursor); self.burger.setToolTip("Conversion tools")
+        self.burger.clicked.connect(self.toggle_sidebar)
+        logo = QLabel(); logo.setPixmap(QPixmap(res("assets/icon.png")).scaled(36, 36, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        t = QLabel(APP); t.setObjectName("appTitle")
+        self.fname = QLabel(""); self.fname.setObjectName("fileName")
+        h.addWidget(self.burger); h.addWidget(logo); h.addWidget(t); h.addStretch(); h.addWidget(self.fname)
+        return bar
 
-        v = tk.Menu(m, tearoff=0)
-        v.add_command(label="Zoom in", command=lambda: self.set_zoom(self.zoom * 1.2))
-        v.add_command(label="Zoom out", command=lambda: self.set_zoom(self.zoom / 1.2))
-        v.add_command(label="Light / Night / Sepia (Read mode)", command=self.cycle_theme)
-        v.add_command(label="Full screen  F11", command=self.toggle_fullscreen)
-        v.add_command(label="Read aloud (start/stop)", command=self.toggle_read_aloud)
-        m.add_cascade(label="View", menu=v)
-        self.config(menu=m)
+    def make_sidebar(self):
+        side = QFrame(); side.setObjectName("sidebar"); side.setMaximumWidth(0); side.setMinimumWidth(0)
+        self.side_open = False
+        lay = QVBoxLayout(side); lay.setContentsMargins(0, 8, 0, 8); lay.setSpacing(0)
+        sc = QScrollArea(); sc.setWidgetResizable(True); sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        inner = QWidget(); inner.setStyleSheet("background:transparent;")
+        il = QVBoxLayout(inner); il.setContentsMargins(0, 0, 0, 12); il.setSpacing(0)
+        self.nav = QButtonGroup(self); self.nav.setExclusive(True)
+        self.nav_btns = {}
 
-    def _build_ui(self):
-        bar = ttk.Frame(self)
-        bar.pack(fill="x", padx=4, pady=4)
-        ttk.Button(bar, text="Open", command=self.open_pdf).pack(side="left")
-        ttk.Button(bar, text="Save", command=self.save).pack(side="left", padx=2)
-        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6)
-        ttk.Button(bar, text="◀", width=3, command=lambda: self.goto(self.page_no - 1)).pack(side="left")
-        self.page_var = tk.StringVar(value="0")
-        pe = ttk.Entry(bar, textvariable=self.page_var, width=5, justify="center")
-        pe.pack(side="left")
-        pe.bind("<Return>", lambda e: self.goto(int(self.page_var.get() or 1) - 1))
-        self.total_lbl = ttk.Label(bar, text="/ 0")
-        self.total_lbl.pack(side="left", padx=2)
-        ttk.Button(bar, text="▶", width=3, command=lambda: self.goto(self.page_no + 1)).pack(side="left")
-        ttk.Button(bar, text="−", width=3, command=lambda: self.set_zoom(self.zoom / 1.2)).pack(side="left", padx=(8, 0))
-        ttk.Button(bar, text="+", width=3, command=lambda: self.set_zoom(self.zoom * 1.2)).pack(side="left")
-        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6)
-        for txt, val in (("Select", "select"), ("Highlight", "highlight"),
-                         ("Underline", "underline"), ("Add Text", "addtext"),
-                         ("Edit Text", "edittext")):
-            ttk.Radiobutton(bar, text=txt, value=val, variable=self.mode,
-                            style="Toolbutton").pack(side="left", padx=1)
-        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6)
-        ttk.Button(bar, text="🔊 Read", command=self.toggle_read_aloud).pack(side="left")
-        ttk.Button(bar, text="🌙 Mode", command=self.cycle_theme).pack(side="left", padx=2)
+        def add(key, text, icon, color):
+            b = QPushButton("   " + text); b.setCheckable(True); b.setIcon(ic(icon, color)); b.setIconSize(QSize(22, 22))
+            b.setCursor(Qt.PointingHandCursor); b.clicked.connect(lambda _=False, k=key: self.show_page(k))
+            self.nav.addButton(b); self.nav_btns[key] = b; il.addWidget(b)
+        add("reader", "PDF Reader && Editor", "mdi6.book-open-page-variant", "#a5b4fc")
+        sec = None
+        for tid, title, sub, icon, color, *_r, section in TOOLS:
+            if section != sec:
+                sec = section
+                l = QLabel(section.upper()); l.setObjectName("secHead"); il.addWidget(l)
+            add(tid, title, icon, color if color != "#2b579a" else "#6ea8ff")
+        il.addStretch()
+        sc.setWidget(inner); lay.addWidget(sc)
+        self.side_anim = QPropertyAnimation(side, b"maximumWidth", self)
+        self.side_anim.setDuration(220); self.side_anim.setEasingCurve(QEasingCurve.InOutCubic)
+        return side
 
-        sb = ttk.Frame(self)
-        sb.pack(fill="x", padx=4)
-        ttk.Label(sb, text="Search:").pack(side="left")
-        self.search_entry = ttk.Entry(sb, width=30)
-        self.search_entry.pack(side="left", padx=4)
-        self.search_entry.bind("<Return>", lambda e: self.search())
-        ttk.Button(sb, text="Find", command=self.search).pack(side="left")
-        ttk.Button(sb, text="Prev", command=lambda: self.step_hit(-1)).pack(side="left", padx=2)
-        ttk.Button(sb, text="Next", command=lambda: self.step_hit(1)).pack(side="left")
-        self.search_lbl = ttk.Label(sb, text="")
-        self.search_lbl.pack(side="left", padx=8)
+    def toggle_sidebar(self):
+        self.side_open = not self.side_open
+        self.sidebar.setMinimumWidth(0)
+        self.side_anim.stop()
+        self.side_anim.setStartValue(self.sidebar.maximumWidth())
+        self.side_anim.setEndValue(285 if self.side_open else 0)
+        self.side_anim.start()
+        self.burger.setIcon(ic("mdi6.close" if self.side_open else "mdi6.menu", "#ffffff"))
 
-        body = ttk.Frame(self)
-        body.pack(fill="both", expand=True, pady=4)
-        self.canvas = tk.Canvas(body, bg="#777777", highlightthickness=0)
-        vs = ttk.Scrollbar(body, orient="vertical", command=self.canvas.yview)
-        hs = ttk.Scrollbar(body, orient="horizontal", command=self.canvas.xview)
-        self.canvas.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
-        vs.pack(side="right", fill="y")
-        hs.pack(side="bottom", fill="x")
-        self.canvas.pack(fill="both", expand=True)
-        self.canvas.bind("<ButtonPress-1>", self.on_press)
-        self.canvas.bind("<B1-Motion>", self.on_drag)
-        self.canvas.bind("<ButtonRelease-1>", self.on_release)
-        self.canvas.bind("<MouseWheel>", self.on_wheel)
-        self.canvas.bind("<Control-MouseWheel>", lambda e: self.set_zoom(self.zoom * (1.1 if e.delta > 0 else 0.9)))
-        self.status = ttk.Label(self, text="Open a PDF to start (Ctrl+O)", anchor="w")
-        self.status.pack(fill="x", padx=4)
+    def show_page(self, key):
+        if key == "reader":
+            self.stack.setCurrentIndex(0)
+        else:
+            if key not in self.pages:
+                p = ConvertPage(TOOL_BY_ID[key], self)
+                p.openInReader.connect(self.open_from_tool)
+                sc = QScrollArea(); sc.setWidgetResizable(True); sc.setFrameShape(QFrame.NoFrame); sc.setWidget(p)
+                sc.setStyleSheet('QScrollArea{background:#f3f5fb;} QScrollArea > QWidget > QWidget{background:#f3f5fb;}')
+                self.pages[key] = sc
+                self.stack.addWidget(sc)
+            self.stack.setCurrentWidget(self.pages[key])
+        self.nav_btns[key].setChecked(True)
 
-    # ---------- document handling ----------
-    def need_doc(self):
-        if not self.doc:
-            messagebox.showinfo(APP, "Pehle koi PDF open karein.")
+    def open_from_tool(self, path):
+        self.show_page("reader")
+        self.open_pdf(path)
+
+    # ------------------------------------------------------------ reader page
+    def tbtn(self, icon, text, tip, slot=None, checkable=False, color="#4338ca"):
+        b = QToolButton(); b.setIcon(ic(icon, color)); b.setIconSize(QSize(22, 22)); b.setText(text)
+        b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon); b.setToolTip(tip); b.setCheckable(checkable)
+        b.setCursor(Qt.PointingHandCursor)
+        if slot:
+            b.clicked.connect(slot)
+        return b
+
+    @staticmethod
+    def sep():
+        f = QFrame(); f.setObjectName("sep"); f.setFixedHeight(40); return f
+
+    def make_reader_page(self):
+        page = QWidget(); v = QVBoxLayout(page); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(0)
+        self.rstack = QStackedWidget()
+        # --- toolbar row 1 : file / navigation / page tools
+        tb = QFrame(); tb.setObjectName("toolbar"); tb.setFixedHeight(68)
+        tl = QHBoxLayout(tb); tl.setContentsMargins(12, 4, 12, 4); tl.setSpacing(2)
+        tl.addWidget(self.tbtn("mdi6.folder-open", "Open", "Open PDF (Ctrl+O)", self.open_dialog, color="#f59e0b"))
+        tl.addWidget(self.tbtn("mdi6.content-save", "Save", "Save (Ctrl+S)", self.save, color="#16a34a"))
+        tl.addWidget(self.tbtn("mdi6.content-save-edit", "Save As", "Save a copy", self.save_as, color="#0ea5e9"))
+        tl.addWidget(self.tbtn("mdi6.undo", "Undo", "Undo (Ctrl+Z)", self.undo, color="#6b7280"))
+        tl.addWidget(self.sep())
+        self.thumb_btn = self.tbtn("mdi6.view-grid", "Pages", "Show page thumbnails", self.toggle_thumbs, True, "#6366f1")
+        tl.addWidget(self.thumb_btn)
+        prev = self.tbtn("mdi6.chevron-left", "", "Previous page", lambda: self.goto(self.view.cur_page - 1), color="#374151")
+        nxt = self.tbtn("mdi6.chevron-right", "", "Next page", lambda: self.goto(self.view.cur_page + 1), color="#374151")
+        self.spin = QSpinBox(); self.spin.setMinimum(1); self.spin.setMaximum(1); self.spin.setFixedWidth(58)
+        self.spin.setButtonSymbols(QSpinBox.NoButtons); self.spin.setAlignment(Qt.AlignCenter)
+        self.spin.editingFinished.connect(lambda: self.goto(self.spin.value() - 1))
+        self.total = QLabel("/ 0")
+        for w in (prev, self.spin, self.total, nxt):
+            tl.addWidget(w)
+        tl.addWidget(self.sep())
+        tl.addWidget(self.tbtn("mdi6.magnify-minus", "", "Zoom out (Ctrl -)", lambda: self.view.set_zoom(self.view.zoom / 1.15), color="#374151"))
+        self.zoom_cb = QComboBox(); self.zoom_cb.setEditable(True); self.zoom_cb.setFixedWidth(84)
+        self.zoom_cb.addItems(["50%", "75%", "100%", "125%", "150%", "200%", "300%"]); self.zoom_cb.setCurrentText("130%")
+        self.zoom_cb.lineEdit().editingFinished.connect(self.zoom_typed)
+        self.zoom_cb.activated.connect(lambda _: self.zoom_typed())
+        tl.addWidget(self.zoom_cb)
+        tl.addWidget(self.tbtn("mdi6.magnify-plus", "", "Zoom in (Ctrl +)", lambda: self.view.set_zoom(self.view.zoom * 1.15), color="#374151"))
+        tl.addWidget(self.tbtn("mdi6.arrow-expand-horizontal", "Fit", "Fit to width (Ctrl+0)", self.view.fit_width, color="#374151"))
+        tl.addWidget(self.sep())
+        tl.addWidget(self.tbtn("mdi6.rotate-right", "Rotate", "Rotate page", self.rotate_page, color="#0d9488"))
+        tl.addWidget(self.tbtn("mdi6.file-remove", "Delete", "Delete current page", self.delete_page, color="#ef4444"))
+        tl.addWidget(self.tbtn("mdi6.file-plus", "Insert", "Insert pages from another PDF", self.insert_pages, color="#16a34a"))
+        tl.addStretch()
+        self.theme_btn = self.tbtn("mdi6.theme-light-dark", "Read Mode", "Light / Night / Sepia", self.cycle_theme, color="#7c3aed")
+        tl.addWidget(self.theme_btn)
+        tl.addWidget(self.tbtn("mdi6.volume-high", "Listen", "Read this page aloud", self.read_aloud, color="#db2777"))
+        tl.addWidget(self.tbtn("mdi6.fullscreen", "Full", "Full screen (F11)", self.toggle_full, color="#374151"))
+        v.addWidget(tb)
+        # --- toolbar row 2 : editing tools + search
+        tb2 = QFrame(); tb2.setObjectName("toolbar"); tb2.setFixedHeight(66)
+        t2 = QHBoxLayout(tb2); t2.setContentsMargins(12, 4, 12, 4); t2.setSpacing(2)
+        self.mode_group = QButtonGroup(self); self.mode_group.setExclusive(True)
+        for key, icon, text, tip, col in (
+                ("select", "mdi6.cursor-text", "Select", "Select & copy text", "#374151"),
+                ("highlight", "mdi6.marker", "Highlight", "Highlight text (drag over text)", "#eab308"),
+                ("underline", "mdi6.format-underline", "Underline", "Underline text", "#2563eb"),
+                ("strike", "mdi6.format-strikethrough", "Strike", "Strikethrough text", "#dc2626"),
+                ("edit", "mdi6.text-box-edit", "Edit Text", "Click on any text in the PDF to edit it in place", "#7c3aed"),
+                ("addtext", "mdi6.format-text-variant", "Add Text", "Click anywhere to type new text / new lines", "#db2777"),
+                ("image", "mdi6.image-plus", "Image", "Insert an image", "#0891b2"),
+                ("erase", "mdi6.eraser", "Erase", "Click a highlight/underline to remove it", "#f97316")):
+            b = self.tbtn(icon, text, tip, lambda _=False, k=key: self.set_mode(k), True, col)
+            self.mode_group.addButton(b); setattr(self, f"m_{key}", b); t2.addWidget(b)
+        self.m_select.setChecked(True)
+        t2.addWidget(self.sep())
+        self.color_cb = QComboBox(); self.color_cb.setFixedWidth(92); self.color_cb.setToolTip("Highlight colour")
+        for n, c in HL_COLORS:
+            self.color_cb.addItem(n)
+            self.color_cb.setItemData(self.color_cb.count() - 1, QColor.fromRgbF(*c), Qt.DecorationRole)
+        self.color_cb.currentIndexChanged.connect(lambda i: setattr(self.view, "hl_color", HL_COLORS[i][1]))
+        t2.addWidget(self.color_cb)
+        self.size_sp = QSpinBox(); self.size_sp.setRange(6, 96); self.size_sp.setValue(14); self.size_sp.setSuffix(" pt")
+        self.size_sp.setButtonSymbols(QSpinBox.NoButtons); self.size_sp.setAlignment(Qt.AlignCenter); self.size_sp.setToolTip("Font size for 'Add Text'"); self.size_sp.setFixedWidth(76)
+        self.size_sp.valueChanged.connect(lambda x: setattr(self.view, "text_size", x))
+        t2.addWidget(self.size_sp)
+        self.txtcol = QToolButton(); self.txtcol.setIcon(ic("mdi6.palette", "#db2777")); self.txtcol.setIconSize(QSize(22, 22))
+        self.txtcol.setToolTip("Text colour for 'Add Text'"); self.txtcol.clicked.connect(self.pick_text_color)
+        t2.addWidget(self.txtcol)
+        t2.addStretch()
+        self.search_edit = QLineEdit(); self.search_edit.setPlaceholderText("Search in document…  (Ctrl+F)")
+        self.search_edit.setFixedWidth(280); self.search_edit.addAction(ic("mdi6.magnify", "#9ca3af"), QLineEdit.LeadingPosition)
+        self.search_edit.returnPressed.connect(self.do_search)
+        self.hit_lbl = QLabel("")
+        t2.addWidget(self.search_edit)
+        for t, ico, d in (("Previous", "mdi6.chevron-up", -1), ("Next", "mdi6.chevron-down", 1)):
+            b = QToolButton(); b.setIcon(ic(ico, "#4338ca")); b.setToolTip(t); b.clicked.connect(lambda _=False, d=d: self.step_hit(d)); t2.addWidget(b)
+        t2.addWidget(self.hit_lbl)
+        v.addWidget(tb2)
+        self.hint_lbl = QLabel(""); self.hint_lbl.setObjectName("hint")
+        # --- viewer + thumbs
+        self.thumbs = QListWidget(); self.thumbs.setObjectName("thumbs"); self.thumbs.setViewMode(QListWidget.IconMode)
+        self.thumbs.setIconSize(QSize(120, 160)); self.thumbs.setResizeMode(QListWidget.Adjust)
+        self.thumbs.setMovement(QListWidget.Static); self.thumbs.setFixedWidth(168); self.thumbs.hide()
+        self.thumbs.itemClicked.connect(lambda it: self.goto(it.data(Qt.UserRole)))
+        split = QHBoxLayout(); split.setSpacing(0)
+        split.addWidget(self.thumbs); split.addWidget(self.view, 1)
+        viewer = QWidget(); viewer.setLayout(split)
+        self.rstack.addWidget(self.make_welcome()); self.rstack.addWidget(viewer)
+        v.addWidget(self.rstack, 1)
+        return page
+
+    def make_welcome(self):
+        w = QWidget(); w.setObjectName("welcome")
+        v = QVBoxLayout(w); v.setAlignment(Qt.AlignCenter); v.setSpacing(14)
+        logo = QLabel(); logo.setPixmap(QPixmap(res("assets/icon.png")).scaled(110, 110, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        logo.setAlignment(Qt.AlignCenter)
+        t = QLabel("Welcome to Zahid Pdf Reader"); t.setObjectName("wTitle"); t.setAlignment(Qt.AlignCenter)
+        s = QLabel("Read, edit, highlight and convert your PDFs — all in one place"); s.setObjectName("wSub"); s.setAlignment(Qt.AlignCenter)
+        b = QPushButton("  Open a PDF"); b.setObjectName("bigBtn"); b.setIcon(ic("mdi6.folder-open", "#fff")); b.setIconSize(QSize(24, 24))
+        b.setCursor(Qt.PointingHandCursor); b.clicked.connect(self.open_dialog)
+        d = QLabel("or drag & drop a PDF anywhere in this window"); d.setObjectName("hint"); d.setAlignment(Qt.AlignCenter)
+        for x in (logo, t, s):
+            v.addWidget(x)
+        v.addSpacing(6); v.addWidget(b, 0, Qt.AlignCenter); v.addWidget(d); v.addSpacing(22)
+        grid = QGridLayout(); grid.setSpacing(14)
+        pick = ["pdf2word", "pdf2ppt", "pdf2excel", "word2pdf", "merge", "compress"]
+        for i, tid in enumerate(pick):
+            tool = TOOL_BY_ID[tid]
+            c = QPushButton(); c.setObjectName("card"); c.setCursor(Qt.PointingHandCursor); c.setFixedSize(190, 78)
+            c.setIcon(ic(tool[3], tool[4])); c.setIconSize(QSize(34, 34)); c.setText("  " + tool[1])
+            c.setStyleSheet("QPushButton#card{text-align:left;padding:10px 14px;font-weight:600;font-size:13px;}")
+            c.clicked.connect(lambda _=False, k=tid: self.show_page(k))
+            grid.addWidget(c, i // 3, i % 3)
+        gw = QWidget(); gw.setLayout(grid); v.addWidget(gw, 0, Qt.AlignCenter)
+        return w
+
+    # ------------------------------------------------------------ shortcuts / dnd
+    def shortcuts(self):
+        for seq, fn in (("Ctrl+O", self.open_dialog), ("Ctrl+S", self.save), ("Ctrl+Shift+S", self.save_as),
+                        ("Ctrl+Z", self.undo), ("Ctrl+F", lambda: self.search_edit.setFocus()),
+                        ("Ctrl+C", self.view.copy_selection), ("F11", self.toggle_full),
+                        ("Ctrl++", lambda: self.view.set_zoom(self.view.zoom * 1.15)),
+                        ("Ctrl+=", lambda: self.view.set_zoom(self.view.zoom * 1.15)),
+                        ("Ctrl+-", lambda: self.view.set_zoom(self.view.zoom / 1.15)),
+                        ("Ctrl+0", self.view.fit_width), ("Esc", self.escape)):
+            QShortcut(QKeySequence(seq), self, activated=fn)
+
+    def escape(self):
+        if self.isFullScreen():
+            self.showNormal()
+        self.view.clear_sel()
+
+    def dragEnterEvent(self, e):
+        if any(u.toLocalFile().lower().endswith(".pdf") for u in e.mimeData().urls()):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        for u in e.mimeData().urls():
+            if u.toLocalFile().lower().endswith(".pdf"):
+                self.show_page("reader"); self.open_pdf(u.toLocalFile()); break
+
+    # ------------------------------------------------------------ document ops
+    def need(self):
+        if not self.view.doc:
+            QMessageBox.information(self, APP, "Pehle koi PDF open karein.")
             return False
         return True
 
-    def open_pdf(self, path=None):
-        path = path or filedialog.askopenfilename(filetypes=[("PDF", "*.pdf")])
-        if not path:
+    def open_dialog(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Open PDF", "", "PDF files (*.pdf)")
+        if p:
+            self.open_pdf(p)
+
+    def open_pdf(self, path):
+        if not self.confirm_discard():
             return
         try:
-            doc = fitz.open(path)
+            with open(path, "rb") as f:
+                data = f.read()
+            doc = fitz.open("pdf", data)
             if doc.needs_pass:
-                pw = simpledialog.askstring(APP, "PDF password:", show="*")
-                if not pw or not doc.authenticate(pw):
-                    messagebox.showerror(APP, "Wrong password.")
+                pw, ok = QInputDialog.getText(self, APP, "This PDF is password protected.\nPassword:", QLineEdit.Password)
+                if not ok or not doc.authenticate(pw):
+                    QMessageBox.warning(self, APP, "Password galat hai.")
                     return
         except Exception as ex:
-            messagebox.showerror(APP, f"Open nahi ho saki:\n{ex}")
+            QMessageBox.critical(self, APP, f"PDF open nahi ho saki:\n{ex}")
             return
-        self.doc, self.path = doc, path
-        self.undo_stack.clear()
-        self.hits, self.hit_i = [], -1
-        self.title(f"{os.path.basename(path)} - {APP}")
-        self.goto(0)
+        self.path, self.dirty, self.undo_stack = path, False, []
+        self.view.set_document(doc)
+        self.rstack.setCurrentIndex(1)
+        self.show_page("reader")
+        self.spin.setMaximum(len(doc)); self.total.setText(f"/ {len(doc)}"); self.spin.setValue(1)
+        self.fname.setText(os.path.basename(path)); self.setWindowTitle(f"{os.path.basename(path)} - {APP}")
+        QTimer.singleShot(60, self.view.fit_width)
+        self.build_thumbs()
 
     def snapshot(self):
-        self.undo_stack.append(self.doc.tobytes())
-        if len(self.undo_stack) > 30:
-            self.undo_stack.pop(0)
+        if self.view.doc:
+            self.undo_stack.append(self.view.doc.tobytes())
+            if len(self.undo_stack) > 25:
+                self.undo_stack.pop(0)
+            self.dirty = True
+            self.fname.setText(os.path.basename(self.path or "") + "  •  edited")
 
     def undo(self):
         if not self.undo_stack:
             return
-        data = self.undo_stack.pop()
-        self.doc = fitz.open("pdf", data)
-        self.page_no = min(self.page_no, len(self.doc) - 1)
-        self.render()
+        self.view.close_editor(False)
+        doc = fitz.open("pdf", self.undo_stack.pop())
+        self.view.rev += 1
+        self.view.doc = doc
+        self.view._words = {}
+        self.view.rebuild(self.view.cur_page)
+        self.build_thumbs()
+        self.statusBar().showMessage("Undone", 2500)
 
     def save(self):
-        if not self.need_doc():
+        if not self.need():
             return
+        self.view.close_editor(True)
+        if not self.path:
+            return self.save_as()
         try:
-            self.doc.save(self.path, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
-            self.status.config(text=f"Saved: {self.path}")
-        except Exception:
-            self.save_as()
+            data = self.view.doc.tobytes(garbage=3, deflate=True)
+            with open(self.path, "wb") as f:
+                f.write(data)
+            self.dirty = False
+            self.fname.setText(os.path.basename(self.path))
+            self.statusBar().showMessage(f"Saved  {self.path}", 5000)
+        except Exception as ex:
+            QMessageBox.warning(self, APP, f"Save nahi ho saka:\n{ex}\n\nSave As se doosri jagah save karein.")
 
     def save_as(self):
-        if not self.need_doc():
+        if not self.need():
             return
-        out = filedialog.asksaveasfilename(defaultextension=".pdf", filetypes=[("PDF", "*.pdf")])
-        if out:
-            try:
-                self.doc.save(out, garbage=3, deflate=True)
-                self.path = out
-                self.title(f"{os.path.basename(out)} - {APP}")
-                self.status.config(text=f"Saved: {out}")
-            except Exception as ex:
-                messagebox.showerror(APP, str(ex))
+        self.view.close_editor(True)
+        p, _ = QFileDialog.getSaveFileName(self, "Save PDF as", self.path or "document.pdf", "PDF (*.pdf)")
+        if p:
+            self.path = p
+            self.save()
+            self.setWindowTitle(f"{os.path.basename(p)} - {APP}")
 
-    # ---------- rendering ----------
+    def confirm_discard(self):
+        if self.view.doc and self.dirty:
+            r = QMessageBox.question(self, APP, "Aap ne changes kiye hain. Save karein?",
+                                     QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+            if r == QMessageBox.Save:
+                self.save()
+                return not self.dirty
+            return r == QMessageBox.Discard
+        return True
+
+    def closeEvent(self, e):
+        (e.accept if self.confirm_discard() else e.ignore)()
+
+    # ------------------------------------------------------------ view helpers
     def goto(self, n):
-        if not self.doc:
-            return
-        self.page_no = max(0, min(n, len(self.doc) - 1))
-        self.render()
-        self.canvas.yview_moveto(0)
+        if self.view.doc:
+            n = max(0, min(n, len(self.view.doc) - 1))
+            self.view.scroll_to_page(n)
 
-    def set_zoom(self, z):
-        self.zoom = max(0.3, min(z, 6))
-        if self.doc:
-            self.render()
+    def on_page(self, n):
+        self.spin.blockSignals(True); self.spin.setValue(n + 1); self.spin.blockSignals(False)
+        if self.thumbs.isVisible() and n < self.thumbs.count():
+            self.thumbs.blockSignals(True); self.thumbs.setCurrentRow(n); self.thumbs.blockSignals(False)
+        self.statusBar().showMessage(f"Page {n + 1} of {len(self.view.doc)}   •   {int(self.view.zoom * 100)}%")
 
-    def render(self):
-        page = self.doc[self.page_no]
-        pix = page.get_pixmap(matrix=fitz.Matrix(self.zoom, self.zoom))
-        if self.theme == "night":
-            pix.invert_irect(pix.irect)
-        self.tkimg = tk.PhotoImage(data=pix.tobytes("ppm"))
-        self.canvas.delete("all")
-        self.canvas.create_image(10, 10, anchor="nw", image=self.tkimg, tags="page")
-        self.canvas.configure(scrollregion=(0, 0, pix.width + 20, pix.height + 20))
-        for pg, r in self.hits:
-            if pg == self.page_no:
-                cur = self.hits[self.hit_i] == (pg, r) if self.hit_i >= 0 else False
-                self.canvas.create_rectangle(
-                    r.x0 * self.zoom + 10, r.y0 * self.zoom + 10,
-                    r.x1 * self.zoom + 10, r.y1 * self.zoom + 10,
-                    outline="#ff6a00" if cur else "#ffcc00", width=2)
-        self.page_var.set(str(self.page_no + 1))
-        self.total_lbl.config(text=f"/ {len(self.doc)}")
-        self.status.config(text=f"{os.path.basename(self.path or '')}  |  Page {self.page_no + 1}/{len(self.doc)}  |  {int(self.zoom * 100 / 1.33)}%")
+    def on_zoom(self, z):
+        self.zoom_cb.setCurrentText(f"{int(round(z * 100))}%")
 
-    def on_wheel(self, e):
-        top, bottom = self.canvas.yview()
-        if e.delta < 0 and bottom >= 1.0:
-            if self.page_no < len(self.doc or []) - 1:
-                self.goto(self.page_no + 1)
-                return
-        if e.delta > 0 and top <= 0.0 and self.page_no > 0:
-            self.goto(self.page_no - 1)
-            self.canvas.yview_moveto(1)
-            return
-        self.canvas.yview_scroll(-1 if e.delta > 0 else 1, "units")
+    def zoom_typed(self):
+        t = self.zoom_cb.currentText().replace("%", "").strip()
+        try:
+            self.view.set_zoom(float(t) / 100)
+        except ValueError:
+            pass
+
+    def set_mode(self, k):
+        self.view.close_editor(True)
+        self.view.mode = k
+        tips = {"select": "Drag over text to select, Ctrl+C to copy.",
+                "highlight": "Drag over text to highlight it.",
+                "underline": "Drag over text to underline it.", "strike": "Drag over text to strike it out.",
+                "edit": "Click any text in the PDF, change it, then Ctrl+Enter (Enter = new line).",
+                "addtext": "Click where you want to type. Ctrl+Enter to place the text (Enter = new line).",
+                "image": "Click where the image should go.", "erase": "Click a highlight/underline to remove it."}
+        self.hint_lbl.setText(tips[k])
+
+    def pick_text_color(self):
+        c = QColorDialog.getColor(QColor.fromRgbF(*self.view.text_color), self, "Text colour")
+        if c.isValid():
+            self.view.text_color = (c.redF(), c.greenF(), c.blueF())
+            self.txtcol.setIcon(ic("mdi6.palette", c.name()))
 
     def cycle_theme(self):
         order = ["light", "night", "sepia"]
-        self.theme = order[(order.index(self.theme) + 1) % 3]
-        self.canvas.configure(bg={"light": "#777777", "night": "#1b1b1b", "sepia": "#d8c9a8"}[self.theme])
-        if self.doc:
-            self.render()
+        self.theme_i = (self.theme_i + 1) % 3
+        self.view.set_theme(order[self.theme_i])
+        self.statusBar().showMessage(f"Read mode: {order[self.theme_i].title()}", 2500)
 
-    def toggle_fullscreen(self):
-        self.attributes("-fullscreen", not self.attributes("-fullscreen"))
+    def toggle_full(self):
+        self.showNormal() if self.isFullScreen() else self.showFullScreen()
 
-    # ---------- mouse tools ----------
-    def to_pdf(self, x, y):
-        cx, cy = self.canvas.canvasx(x), self.canvas.canvasy(y)
-        return (cx - 10) / self.zoom, (cy - 10) / self.zoom
+    def toggle_thumbs(self):
+        self.thumbs.setVisible(self.thumb_btn.isChecked())
+        if self.thumb_btn.isChecked():
+            self.build_thumbs()
 
-    def on_press(self, e):
-        if not self.doc:
+    def build_thumbs(self):
+        self.thumbs.clear()
+        doc = self.view.doc
+        if not doc:
             return
-        self.start = (self.canvas.canvasx(e.x), self.canvas.canvasy(e.y))
-        self.rect_id = None
+        for i in range(len(doc)):
+            it = QListWidgetItem(str(i + 1)); it.setData(Qt.UserRole, i); it.setTextAlignment(Qt.AlignHCenter)
+            self.thumbs.addItem(it)
+        self._tq = list(range(len(doc)))
+        QTimer.singleShot(0, self._thumb_step)
 
-    def on_drag(self, e):
-        if not self.start:
+    def _thumb_step(self):
+        doc = self.view.doc
+        if not doc or not self._tq or not self.thumbs.isVisible():
             return
-        x, y = self.canvas.canvasx(e.x), self.canvas.canvasy(e.y)
-        if self.rect_id:
-            self.canvas.delete(self.rect_id)
-        self.rect_id = self.canvas.create_rectangle(*self.start, x, y, outline="#0078d7", dash=(4, 2))
+        for _ in range(3):
+            if not self._tq:
+                break
+            i = self._tq.pop(0)
+            if i >= self.thumbs.count() or i >= len(doc):
+                continue
+            pix = doc[i].get_pixmap(matrix=fitz.Matrix(0.3, 0.3), alpha=False)
+            from PySide6.QtGui import QImage
+            img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
+            self.thumbs.item(i).setIcon(QIcon(QPixmap.fromImage(img)))
+        QTimer.singleShot(15, self._thumb_step)
 
-    def on_release(self, e):
-        if not self.start or not self.doc:
-            return
-        x0, y0 = (self.start[0] - 10) / self.zoom, (self.start[1] - 10) / self.zoom
-        x1, y1 = self.to_pdf(e.x, e.y)
-        self.start = None
-        rect = fitz.Rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-        mode = self.mode.get()
-        page = self.doc[self.page_no]
-        try:
-            if mode in ("highlight", "underline") and rect.width > 2:
-                words = [w for w in page.get_text("words") if fitz.Rect(w[:4]).intersects(rect)]
-                if words:
-                    self.snapshot()
-                    quads = [fitz.Rect(w[:4]).quad for w in words]
-                    (page.add_highlight_annot if mode == "highlight" else page.add_underline_annot)(quads)
-            elif mode == "addtext":
-                txt = simpledialog.askstring(APP, "Text likhein:")
-                if txt:
-                    self.snapshot()
-                    r = rect if rect.width > 30 and rect.height > 10 else fitz.Rect(x1, y1, x1 + 300, y1 + 60)
-                    page.insert_textbox(r, txt, fontsize=12, fontname="helv", color=(0, 0, 0))
-            elif mode == "edittext" and rect.width > 5:
-                old = page.get_textbox(rect)
-                new = simpledialog.askstring(APP, "Is area ka naya text:", initialvalue=old.strip())
-                if new is not None:
-                    self.snapshot()
-                    size = 11
-                    for b in page.get_text("dict", clip=rect)["blocks"]:
-                        for l in b.get("lines", []):
-                            for s in l["spans"]:
-                                size = s["size"]
-                    page.add_redact_annot(rect, fill=(1, 1, 1))
-                    page.apply_redactions()
-                    page.insert_textbox(rect, new, fontsize=size, fontname="helv", color=(0, 0, 0))
-        except Exception as ex:
-            messagebox.showerror(APP, str(ex))
-        self.render()
-
-    def clear_highlights(self):
-        if not self.need_doc():
-            return
-        self.snapshot()
-        page = self.doc[self.page_no]
-        for a in list(page.annots() or []):
-            if a.type[0] in (8, 9, 10, 11):  # highlight/underline/squiggly/strikeout
-                page.delete_annot(a)
-        self.render()
-
-    # ---------- page ops ----------
+    # ------------------------------------------------------------ page ops
     def rotate_page(self):
-        if self.need_doc():
+        if self.need():
             self.snapshot()
-            p = self.doc[self.page_no]
-            p.set_rotation((p.rotation + 90) % 360)
-            self.render()
+            p = self.view.doc[self.view.cur_page]; p.set_rotation((p.rotation + 90) % 360)
+            self.view.rev += 1; self.view.rebuild()
 
     def delete_page(self):
-        if self.need_doc() and len(self.doc) > 1 and messagebox.askyesno(APP, "Is page ko delete karein?"):
-            self.snapshot()
-            self.doc.delete_page(self.page_no)
-            self.goto(self.page_no)
+        if self.need() and len(self.view.doc) > 1 and QMessageBox.question(self, APP, "Current page delete karein?") == QMessageBox.Yes:
+            self.snapshot(); n = self.view.cur_page
+            self.view.doc.delete_page(n)
+            self.spin.setMaximum(len(self.view.doc)); self.total.setText(f"/ {len(self.view.doc)}")
+            self.view.rev += 1; self.view.rebuild(min(n, len(self.view.doc) - 1)); self.build_thumbs()
 
     def insert_pages(self):
-        if not self.need_doc():
+        if not self.need():
             return
-        p = filedialog.askopenfilename(filetypes=[("PDF", "*.pdf")])
+        p, _ = QFileDialog.getOpenFileName(self, "Insert pages from", "", "PDF (*.pdf)")
         if p:
             self.snapshot()
             with fitz.open(p) as src:
-                self.doc.insert_pdf(src, start_at=self.page_no + 1)
-            self.render()
+                self.view.doc.insert_pdf(src, start_at=self.view.cur_page + 1)
+            self.spin.setMaximum(len(self.view.doc)); self.total.setText(f"/ {len(self.view.doc)}")
+            self.view.rev += 1; self.view.rebuild(); self.build_thumbs()
 
-    # ---------- search ----------
-    def search(self):
-        if not self.need_doc():
+    # ------------------------------------------------------------ search / read aloud
+    def do_search(self):
+        if not self.need():
             return
-        q = self.search_entry.get().strip()
-        if not q:
-            return
-        self.hits = [(i, r) for i, pg in enumerate(self.doc) for r in pg.search_for(q)]
-        self.hit_i = -1
-        self.search_lbl.config(text=f"{len(self.hits)} result(s)" if self.hits else "Nothing found")
-        if self.hits:
-            self.step_hit(1)
+        n = self.view.search(self.search_edit.text())
+        self.hit_lbl.setText(f"1 / {n}" if n else "No results")
 
     def step_hit(self, d):
-        if not self.hits:
-            return
-        self.hit_i = (self.hit_i + d) % len(self.hits)
-        pg, r = self.hits[self.hit_i]
-        self.page_no = pg
-        self.render()
-        h = self.canvas.bbox("all")[3]
-        self.canvas.yview_moveto(max(0, (r.y0 * self.zoom - 100) / max(h, 1)))
-        self.search_lbl.config(text=f"{self.hit_i + 1} / {len(self.hits)}")
+        r = self.view.step_hit(d)
+        if r:
+            self.hit_lbl.setText(f"{r[0]} / {r[1]}")
 
-    # ---------- read aloud ----------
-    def toggle_read_aloud(self):
-        if not self.need_doc():
+    def read_aloud(self):
+        if not self.need():
             return
         if self.speaking:
             self.speaking = False
@@ -382,115 +571,33 @@ class App(tk.Tk):
         try:
             import pyttsx3
         except ImportError:
-            messagebox.showinfo(APP, "Read aloud ke liye: pip install pyttsx3")
+            QMessageBox.information(self, APP, "Read aloud ke liye pyttsx3 install hona chahiye.")
             return
-        text = self.doc[self.page_no].get_text()
+        text = self.view.doc[self.view.cur_page].get_text()
         self.speaking = True
+        self.statusBar().showMessage("Reading aloud… dobara 'Listen' dabayein to ruk jayega", 4000)
 
         def run():
             try:
                 eng = pyttsx3.init()
-                eng.connect("started-word", lambda *a, **k: (eng.stop() if not self.speaking else None))
-                eng.say(text)
-                eng.runAndWait()
-            finally:
-                self.speaking = False
+                eng.connect("started-word", lambda *a, **k: eng.stop() if not self.speaking else None)
+                eng.say(text); eng.runAndWait()
+            except Exception:
+                pass
+            self.speaking = False
         threading.Thread(target=run, daemon=True).start()
 
-    # ---------- converters ----------
-    def run_task(self, fn, done_msg):
-        self.status.config(text="Working... please wait")
-        self.config(cursor="watch")
 
-        def worker():
-            try:
-                res = fn()
-                self.after(0, lambda: self._done(done_msg + (f"\n{res}" if isinstance(res, str) else "")))
-            except Exception as ex:
-                self.after(0, lambda ex=ex: self._done(f"Error:\n{ex}", True))
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _done(self, msg, err=False):
-        self.config(cursor="")
-        self.status.config(text="Done" if not err else "Failed")
-        (messagebox.showerror if err else messagebox.showinfo)(APP, msg)
-
-    def ask_pdf_source(self):
-        if self.doc and self.path:
-            if self.doc.is_dirty or self.undo_stack:
-                tmp = os.path.join(os.path.dirname(self.path), "._zpr_tmp.pdf")
-                self.doc.save(tmp)
-                return tmp
-            return self.path
-        return filedialog.askopenfilename(filetypes=[("PDF", "*.pdf")])
-
-    def convert_pdf(self, kind):
-        src = self.ask_pdf_source()
-        if not src:
-            return
-        ext = {"word": ".docx", "ppt": ".pptx", "excel": ".xlsx"}[kind]
-        base = os.path.splitext(self.path or src)[0]
-        out = filedialog.asksaveasfilename(defaultextension=ext, initialfile=os.path.basename(base) + ext,
-                                           filetypes=[(kind.upper(), "*" + ext)])
-        if not out:
-            return
-        if kind == "word":
-            fn = lambda: cv.pdf_to_word(src, out)
-        elif kind == "ppt":
-            editable = messagebox.askyesno(APP, "Editable text slides banayein?\n\nYes = text edit ho sakega\nNo = exact look (image slides)")
-            fn = lambda: cv.pdf_to_ppt(src, out, editable)
-        else:
-            fn = lambda: cv.pdf_to_excel(src, out)
-        self.run_task(fn, f"Saved:\n{out}")
-
-    def word_convert(self, kind):
-        src = filedialog.askopenfilename(filetypes=[("Word", "*.docx *.doc")])
-        if not src:
-            return
-        ext = ".pdf" if kind == "pdf" else ".xlsx"
-        out = filedialog.asksaveasfilename(defaultextension=ext, initialfile=os.path.splitext(os.path.basename(src))[0] + ext)
-        if out:
-            fn = (lambda: "Converted using " + cv.word_to_pdf(src, out)) if kind == "pdf" else (lambda: cv.word_to_excel(src, out))
-            self.run_task(fn, f"Saved:\n{out}")
-
-    def image_convert(self, kind):
-        files = filedialog.askopenfilenames(filetypes=IMG_TYPES)
-        if not files:
-            return
-        ext = {"pdf": ".pdf", "word": ".docx", "ppt": ".pptx", "excel": ".xlsx"}[kind]
-        out = filedialog.asksaveasfilename(defaultextension=ext, initialfile="images" + ext)
-        if not out:
-            return
-
-        def fn():
-            if kind == "pdf":
-                cv.images_to_pdf(files, out)
-            elif kind == "ppt":
-                cv.images_to_ppt(files, out)
-            else:
-                used = (cv.images_to_word if kind == "word" else cv.images_to_excel)(files, out)
-                if not used:
-                    return "Note: Tesseract OCR installed nahi, isliye image as-is embed hui. Editable text ke liye Tesseract install karein."
-        self.run_task(fn, f"Saved:\n{out}")
-
-    def merge(self):
-        files = filedialog.askopenfilenames(title="Merge ke liye PDFs select karein (order = selection order)",
-                                            filetypes=[("PDF", "*.pdf")])
-        if len(files) < 2:
-            messagebox.showinfo(APP, "Kam az kam 2 PDFs select karein.")
-            return
-        out = filedialog.asksaveasfilename(defaultextension=".pdf", initialfile="merged.pdf")
-        if out:
-            self.run_task(lambda: cv.merge_pdfs(files, out), f"Merged:\n{out}")
-
-    def split(self):
-        src = self.ask_pdf_source()
-        if not src:
-            return
-        d = filedialog.askdirectory(title="Output folder")
-        if d:
-            self.run_task(lambda: f"{cv.split_pdf(src, d)} files created", "Split complete")
+def main():
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP)
+    app.setStyleSheet(QSS)
+    app.setWindowIcon(QIcon(res("assets/icon.png")))
+    w = Main()
+    w.show()
+    sys.exit(app.exec())
 
 
 if __name__ == "__main__":
-    App().mainloop()
+    main()

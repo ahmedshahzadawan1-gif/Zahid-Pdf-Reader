@@ -1,6 +1,5 @@
 [Setup]
 AppName=Zahid Pdf Reader
-AppVersion=1.0
 AppPublisher=Zahid
 DefaultDirName={autopf}\Zahid Pdf Reader
 DefaultGroupName=Zahid Pdf Reader
@@ -11,13 +10,15 @@ SolidCompression=yes
 PrivilegesRequired=lowest
 UninstallDisplayIcon={app}\Zahid Pdf Reader.exe
 WizardStyle=modern
+SetupIconFile=assets\icon.ico
+AppVersion=2.0
 
 [Tasks]
 Name: "desktopicon"; Description: "Desktop par shortcut banayein"; GroupDescription: "Extra:"
 Name: "openwith"; Description: "PDF files ke 'Open with' menu mein add karein"; GroupDescription: "Extra:"
 
 [Files]
-Source: "dist\Zahid Pdf Reader.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Zahid Pdf Reader\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\Zahid Pdf Reader"; Filename: "{app}\Zahid Pdf Reader.exe"

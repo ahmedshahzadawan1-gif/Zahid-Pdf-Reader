@@ -4,7 +4,9 @@ python-pptx
 python-docx
 pdf2docx
 openpyxl
-docx2pdf
-pytesseract
+PySide6
+qtawesome
 pyttsx3
+pywin32
+pytesseract
 pyinstaller
