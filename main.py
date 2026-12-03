@@ -1,13 +1,15 @@
 """Zahid Pdf Reader  -  professional PDF reader / editor / converter (PySide6 + PyMuPDF)."""
 import os, sys, threading
 import fitz
-from PySide6.QtCore import Qt, QSize, QPropertyAnimation, QEasingCurve, QTimer
+from PySide6.QtCore import Qt, QSize, QPropertyAnimation, QEasingCurve, QTimer, QThread, Signal, QSettings
 from PySide6.QtGui import QIcon, QKeySequence, QAction, QColor, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                                QToolButton, QFrame, QStackedWidget, QScrollArea, QSpinBox, QComboBox, QLineEdit,
                                QFileDialog, QMessageBox, QInputDialog, QSplitter, QListWidget, QListWidgetItem,
                                QButtonGroup, QStatusBar, QMenu, QColorDialog, QGridLayout, QSizePolicy)
 import qtawesome as qta
+import hashlib
+import converters as cv
 from pdfview import PageView
 from tools import TOOLS, TOOL_BY_ID, ConvertPage, ic
 
@@ -90,6 +92,22 @@ HL_COLORS = [("Yellow", (1, 0.92, 0.15)), ("Green", (0.45, 0.95, 0.45)), ("Pink"
              ("Blue", (0.5, 0.8, 1)), ("Orange", (1, 0.7, 0.3))]
 
 
+class Worker(QThread):
+    prog = Signal(int, int)
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+
+    def run(self):
+        try:
+            self.done.emit(self.fn(lambda i, n: self.prog.emit(i, n)))
+        except Exception as ex:
+            self.failed.emit(str(ex))
+
+
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -101,6 +119,7 @@ class Main(QMainWindow):
         self.pages = {}
         self.speaking = False
         self.theme_i = 0
+        self.settings = QSettings("ZahidPdfReader", "App")
 
         self.view = PageView()
         self.view.modified.connect(self.snapshot)
@@ -122,6 +141,7 @@ class Main(QMainWindow):
         self.statusBar().showMessage("Ready")
         self.statusBar().addPermanentWidget(self.hint_lbl)
         self.shortcuts()
+        self.refresh_recents()
         self.show_page("reader")
         if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]):
             QTimer.singleShot(100, lambda: self.open_pdf(sys.argv[1]))
@@ -241,6 +261,7 @@ class Main(QMainWindow):
         tl.addWidget(self.tbtn("mdi6.rotate-right", "Rotate", "Rotate page", self.rotate_page, color="#0d9488"))
         tl.addWidget(self.tbtn("mdi6.file-remove", "Delete", "Delete current page", self.delete_page, color="#ef4444"))
         tl.addWidget(self.tbtn("mdi6.file-plus", "Insert", "Insert pages from another PDF", self.insert_pages, color="#16a34a"))
+        tl.addWidget(self.tbtn("mdi6.text-recognition", "OCR", "Scanned pages -> searchable / selectable text (OCR)", self.ocr_current, color="#06b6d4"))
         tl.addStretch()
         self.theme_btn = self.tbtn("mdi6.theme-light-dark", "Read Mode", "Light / Night / Sepia", self.cycle_theme, color="#7c3aed")
         tl.addWidget(self.theme_btn)
@@ -259,6 +280,7 @@ class Main(QMainWindow):
                 ("edit", "mdi6.text-box-edit", "Edit Text", "Click on any text in the PDF to edit it in place", "#7c3aed"),
                 ("addtext", "mdi6.format-text-variant", "Add Text", "Click anywhere to type new text / new lines", "#db2777"),
                 ("image", "mdi6.image-plus", "Image", "Insert an image", "#0891b2"),
+                ("redact", "mdi6.marker-cancel", "Redact", "Drag a box to permanently black out sensitive content", "#111827"),
                 ("erase", "mdi6.eraser", "Erase", "Click a highlight/underline to remove it", "#f97316")):
             b = self.tbtn(icon, text, tip, lambda _=False, k=key: self.set_mode(k), True, col)
             self.mode_group.addButton(b); setattr(self, f"m_{key}", b); t2.addWidget(b)
@@ -314,7 +336,7 @@ class Main(QMainWindow):
             v.addWidget(x)
         v.addSpacing(6); v.addWidget(b, 0, Qt.AlignCenter); v.addWidget(d); v.addSpacing(22)
         grid = QGridLayout(); grid.setSpacing(14)
-        pick = ["pdf2word", "pdf2ppt", "pdf2excel", "word2pdf", "merge", "compress"]
+        pick = ["pdf2word", "pdf2excel", "img2excel", "ocr", "merge", "compress"]
         for i, tid in enumerate(pick):
             tool = TOOL_BY_ID[tid]
             c = QPushButton(); c.setObjectName("card"); c.setCursor(Qt.PointingHandCursor); c.setFixedSize(190, 78)
@@ -323,7 +345,35 @@ class Main(QMainWindow):
             c.clicked.connect(lambda _=False, k=tid: self.show_page(k))
             grid.addWidget(c, i // 3, i % 3)
         gw = QWidget(); gw.setLayout(grid); v.addWidget(gw, 0, Qt.AlignCenter)
+        self.recent_wrap = QWidget(); self.recent_lay = QVBoxLayout(self.recent_wrap)
+        self.recent_lay.setContentsMargins(0, 8, 0, 0); self.recent_lay.setSpacing(6)
+        v.addWidget(self.recent_wrap, 0, Qt.AlignCenter)
         return w
+
+    # ---- recent files / last page memory
+    def recents(self):
+        v = self.settings.value("recent", [])
+        v = [v] if isinstance(v, str) else (v or [])
+        return [p for p in v if os.path.isfile(p)]
+
+    def refresh_recents(self):
+        while self.recent_lay.count():
+            it = self.recent_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        rec = self.recents()[:5]
+        if not rec:
+            return
+        h = QLabel("RECENT FILES"); h.setObjectName("hint"); h.setAlignment(Qt.AlignCenter)
+        self.recent_lay.addWidget(h)
+        for p in rec:
+            b = QPushButton("  " + os.path.basename(p)); b.setObjectName("ghostBtn"); b.setToolTip(p)
+            b.setIcon(ic("mdi6.file-pdf-box", "#ef4444")); b.setCursor(Qt.PointingHandCursor); b.setMinimumWidth(380)
+            b.clicked.connect(lambda _=False, p=p: self.open_pdf(p))
+            self.recent_lay.addWidget(b, 0, Qt.AlignCenter)
+
+    def page_key(self, path):
+        return "page_" + hashlib.md5(os.path.abspath(path).encode()).hexdigest()[:12]
 
     # ------------------------------------------------------------ shortcuts / dnd
     def shortcuts(self):
@@ -383,7 +433,12 @@ class Main(QMainWindow):
         self.show_page("reader")
         self.spin.setMaximum(len(doc)); self.total.setText(f"/ {len(doc)}"); self.spin.setValue(1)
         self.fname.setText(os.path.basename(path)); self.setWindowTitle(f"{os.path.basename(path)} - {APP}")
+        rec = [p for p in self.recents() if p != path]
+        self.settings.setValue("recent", [path] + rec[:9])
+        last = int(self.settings.value(self.page_key(path), 0) or 0)
         QTimer.singleShot(60, self.view.fit_width)
+        if 0 < last < len(doc):
+            QTimer.singleShot(350, lambda: self.goto(last))
         self.build_thumbs()
 
     def snapshot(self):
@@ -452,6 +507,8 @@ class Main(QMainWindow):
             self.view.scroll_to_page(n)
 
     def on_page(self, n):
+        if self.path:
+            self.settings.setValue(self.page_key(self.path), n)
         self.spin.blockSignals(True); self.spin.setValue(n + 1); self.spin.blockSignals(False)
         if self.thumbs.isVisible() and n < self.thumbs.count():
             self.thumbs.blockSignals(True); self.thumbs.setCurrentRow(n); self.thumbs.blockSignals(False)
@@ -475,7 +532,8 @@ class Main(QMainWindow):
                 "underline": "Drag over text to underline it.", "strike": "Drag over text to strike it out.",
                 "edit": "Click any text in the PDF, change it, then Ctrl+Enter (Enter = new line).",
                 "addtext": "Click where you want to type. Ctrl+Enter to place the text (Enter = new line).",
-                "image": "Click where the image should go.", "erase": "Click a highlight/underline to remove it."}
+                "image": "Click where the image should go.",
+                "redact": "Drag a box over private info - it is permanently removed (black box).", "erase": "Click a highlight/underline to remove it."}
         self.hint_lbl.setText(tips[k])
 
     def pick_text_color(self):
@@ -549,6 +607,31 @@ class Main(QMainWindow):
                 self.view.doc.insert_pdf(src, start_at=self.view.cur_page + 1)
             self.spin.setMaximum(len(self.view.doc)); self.total.setText(f"/ {len(self.view.doc)}")
             self.view.rev += 1; self.view.rebuild(); self.build_thumbs()
+
+    def ocr_current(self):
+        if not self.need():
+            return
+        if not cv.ocr_available():
+            QMessageBox.information(self, APP, "OCR engine load nahi hua.")
+            return
+        self.view.close_editor(True)
+        data = self.view.doc.tobytes()
+        self.statusBar().showMessage("OCR chal raha hai… pehli baar engine load hone mein kuch second lagte hain")
+        self.ocr_job = Worker(lambda prog: cv.ocr_bytes(data, prog))
+        self.ocr_job.prog.connect(lambda i, n: self.statusBar().showMessage(f"OCR: page {min(i + 1, n)} / {n} …"))
+        self.ocr_job.failed.connect(lambda e: QMessageBox.warning(self, APP, f"OCR fail: {e}"))
+
+        def done(res):
+            out, n = res
+            self.undo_stack.append(data)
+            self.dirty = True
+            self.view.doc = fitz.open("pdf", out)
+            self.view._words = {}
+            self.view.rev += 1
+            self.view.rebuild(self.view.cur_page)
+            self.statusBar().showMessage(f"OCR complete - {n} text lines. Ab search, select aur highlight chalega. Save karna na bhoolen.", 9000)
+        self.ocr_job.done.connect(done)
+        self.ocr_job.start()
 
     # ------------------------------------------------------------ search / read aloud
     def do_search(self):

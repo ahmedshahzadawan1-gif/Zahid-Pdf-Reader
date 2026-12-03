@@ -29,6 +29,11 @@ def split_pdf(path, out_dir):
 
 # ---------- PDF -> Word / PPT / Excel ----------
 def pdf_to_word(pdf, out):
+    if pdf_is_scanned(pdf) and ocr_available():          # scanned PDF -> OCR into Word
+        tmp = tempfile.mkdtemp()
+        imgs = pdf_to_images(pdf, tmp, "png", 200)
+        images_to_word(imgs, out)
+        return
     from pdf2docx import Converter
     cv = Converter(pdf)
     try:
@@ -95,6 +100,12 @@ def pdf_to_excel(pdf, out):
         for i, page in enumerate(doc, 1):
             ws = wb.create_sheet(f"Page {i}")
             rows = []
+            if len(page.get_text().strip()) < 20 and ocr_available():     # scanned page -> OCR table
+                grid, _ = ocr_grid(ocr_boxes(_page_image(page)))
+                rows = [[_to_value(c) if c else "" for c in r] for r in grid]
+                for r in rows:
+                    ws.append(r)
+                continue
             try:
                 for t in page.find_tables().tables:
                     rows.extend(t.extract())
@@ -128,22 +139,134 @@ def word_to_excel(docx, out):
     wb.save(out)
 
 
-# ---------- Image -> PDF / Word / PPT / Excel ----------
-def _ocr(path):
-    """Return OCR text, or None if Tesseract is not installed."""
+# ======================================================================
+#  OCR  (built-in RapidOCR engine - no separate install needed)
+# ======================================================================
+import re as _re0
+_engine = None
+
+
+def _get_engine():
+    global _engine
+    if _engine is None:
+        from rapidocr_onnxruntime import RapidOCR
+        _engine = RapidOCR()
+    return _engine
+
+
+def ocr_available():
     try:
-        import pytesseract
-        for p in (r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-                  r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"):
-            if os.path.exists(p):
-                pytesseract.pytesseract.tesseract_cmd = p
-        return pytesseract.image_to_string(Image.open(path))
+        import rapidocr_onnxruntime  # noqa: F401
+        return True
     except Exception:
-        return None
+        return False
 
 
+def ocr_boxes(pil_img):
+    """Return [{x0,y0,x1,y1,text}] for an image (pixel coords)."""
+    import numpy as np
+    im = pil_img.convert("RGB")
+    if im.width < 1100:                      # small screenshots OCR better when enlarged
+        f = 1100 / im.width
+        im = im.resize((int(im.width * f), int(im.height * f)), Image.LANCZOS)
+    else:
+        f = 1.0
+    res, _ = _get_engine()(np.array(im))
+    out = []
+    for box, text, conf in (res or []):
+        xs = [p[0] / f for p in box]
+        ys = [p[1] / f for p in box]
+        if text.strip():
+            out.append(dict(x0=min(xs), y0=min(ys), x1=max(xs), y1=max(ys), text=text.strip()))
+    return out
+
+
+def ocr_rows(boxes):
+    """Group OCR boxes into text rows (list of lists of boxes, left to right)."""
+    if not boxes:
+        return [], 10
+    hs = sorted(b["y1"] - b["y0"] for b in boxes)
+    mh = hs[len(hs) // 2] or 10
+    rows = []
+    for b in sorted(boxes, key=lambda b: (b["y0"] + b["y1"]) / 2):
+        cy = (b["y0"] + b["y1"]) / 2
+        if rows and abs(cy - rows[-1]["cy"]) < 0.6 * mh:
+            rows[-1]["items"].append(b)
+            n = len(rows[-1]["items"])
+            rows[-1]["cy"] = (rows[-1]["cy"] * (n - 1) + cy) / n
+        else:
+            rows.append(dict(cy=cy, items=[b]))
+    out = []
+    for r in rows:
+        items = sorted(r["items"], key=lambda b: b["x0"])
+        merged = [dict(items[0])]
+        for b in items[1:]:                  # join pieces of the same cell
+            m = merged[-1]
+            if b["x0"] - m["x1"] < 0.7 * mh:
+                m["text"] += " " + b["text"]
+                m["x1"], m["y0"], m["y1"] = max(m["x1"], b["x1"]), min(m["y0"], b["y0"]), max(m["y1"], b["y1"])
+            else:
+                merged.append(dict(b))
+        out.append(merged)
+    return out, mh
+
+
+def ocr_grid(boxes):
+    """Rebuild a table: returns (grid[rows][cols] of str, is_table)."""
+    rows, mh = ocr_rows(boxes)
+    if not rows:
+        return [], False
+    width = max(b["x1"] for r in rows for b in r) - min(b["x0"] for r in rows for b in r)
+    tol = 0.35 * mh
+    cols = []
+    cells = sorted((c for r in rows for c in r if (c["x1"] - c["x0"]) < 0.55 * width or len(r) > 1),
+                   key=lambda c: c["x0"])
+    for c in cells:
+        for col in cols:
+            if c["x0"] <= col[1] + tol and c["x1"] >= col[0] - tol:
+                col[0], col[1] = min(col[0], c["x0"]), max(col[1], c["x1"])
+                break
+        else:
+            cols.append([c["x0"], c["x1"]])
+    cols.sort()
+    merged = []                               # merge columns that ended up overlapping
+    for c in cols:
+        if merged and c[0] <= merged[-1][1] + tol:
+            merged[-1][1] = max(merged[-1][1], c[1])
+        else:
+            merged.append(list(c))
+    cols = merged or [[0, width]]
+    grid = []
+    for r in rows:
+        line = [""] * len(cols)
+        for c in r:
+            mid = (c["x0"] + c["x1"]) / 2
+            idx = min(range(len(cols)), key=lambda i: 0 if cols[i][0] - tol <= mid <= cols[i][1] + tol
+                      else min(abs(mid - cols[i][0]), abs(mid - cols[i][1])))
+            line[idx] = (line[idx] + " " + c["text"]).strip()
+        grid.append(line)
+    multi = sum(1 for g in grid if sum(1 for x in g if x) >= 2)
+    return grid, len(cols) >= 2 and multi >= max(2, 0.5 * len(grid))
+
+
+_num = _re0.compile(r"^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$|^[-+]?\d+(\.\d+)?$")
+
+
+def _to_value(t):
+    s = t.strip().replace(" ", "")
+    if _num.match(s) and not (len(s) > 1 and s[0] == "0" and "." not in s and "," not in s):
+        v = s.replace(",", "")
+        return float(v) if "." in v else int(v)
+    return t
+
+
+def _ocr_file(path):
+    im = Image.open(path)
+    return ocr_boxes(im), im.size
+
+
+# ---------- Image -> PDF / Word / PPT / Excel ----------
 def _norm_image(path):
-    """Convert any image to PNG bytes (handles webp/bmp/rgba)."""
     im = Image.open(path).convert("RGB")
     b = io.BytesIO()
     im.save(b, "PNG")
@@ -166,33 +289,79 @@ def images_to_word(paths, out, use_ocr=True):
     from docx.shared import Inches
     d = Document()
     ocr_used = False
-    for p in paths:
-        text = _ocr(p) if use_ocr else None
-        if text and text.strip():
+    for k, p in enumerate(paths):
+        boxes = _ocr_file(p)[0] if (use_ocr and ocr_available()) else []
+        if boxes:
             ocr_used = True
-            for line in text.splitlines():
-                d.add_paragraph(line)
+            grid, is_table = ocr_grid(boxes)
+            if is_table:
+                t = d.add_table(rows=len(grid), cols=len(grid[0]))
+                t.style = "Table Grid"
+                for i, row in enumerate(grid):
+                    for j, v in enumerate(row):
+                        t.cell(i, j).text = v
+            else:
+                for row in ocr_rows(boxes)[0]:
+                    d.add_paragraph("    ".join(c["text"] for c in row))
         else:
             b, _ = _norm_image(p)
             d.add_picture(b, width=Inches(6))
-        d.add_page_break()
+        if k < len(paths) - 1:
+            d.add_page_break()
     d.save(out)
     return ocr_used
 
 
-def images_to_ppt(paths, out):
+def images_to_ppt(paths, out, editable=True):
     from pptx import Presentation
-    from pptx.util import Emu
+    from pptx.util import Emu, Pt
     prs = Presentation()
     prs.slide_width, prs.slide_height = Emu(12192000), Emu(6858000)
+    used = False
     for p in paths:
         s = prs.slides.add_slide(prs.slide_layouts[6])
-        b, (w, h) = _norm_image(p)
         sw, sh = prs.slide_width, prs.slide_height
+        boxes, (w, h) = ([], Image.open(p).size)
+        if editable and ocr_available():
+            boxes = _ocr_file(p)[0]
         scale = min(sw / w, sh / h)
         nw, nh = int(w * scale), int(h * scale)
-        s.shapes.add_picture(b, (sw - nw) // 2, (sh - nh) // 2, nw, nh)
+        ox, oy = (sw - nw) // 2, (sh - nh) // 2
+        if boxes:
+            used = True
+            for b in boxes:
+                tb = s.shapes.add_textbox(Emu(int(ox + b["x0"] * scale)), Emu(int(oy + b["y0"] * scale)),
+                                          Emu(int((b["x1"] - b["x0"]) * scale + 90000)), Emu(int((b["y1"] - b["y0"]) * scale)))
+                tf = tb.text_frame
+                tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+                tf.word_wrap = False
+                run = tf.paragraphs[0].add_run()
+                run.text = b["text"]
+                run.font.size = Pt(max(6, (b["y1"] - b["y0"]) * scale / 12700 * 0.78))
+        else:
+            bio, _ = _norm_image(p)
+            s.shapes.add_picture(bio, ox, oy, nw, nh)
     prs.save(out)
+    return used
+
+
+def _write_grid(ws, grid):
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    thin = Side(style="thin", color="BBBBBB")
+    for r in grid:
+        ws.append([_to_value(c) if c else None for c in r])
+    for row in ws.iter_rows():
+        for c in row:
+            if c.value is not None:
+                c.border = Border(left=thin, right=thin, top=thin, bottom=thin)
+                if isinstance(c.value, (int, float)):
+                    c.alignment = Alignment(horizontal="right")
+    for c in ws[1]:
+        if c.value is not None:
+            c.font = Font(bold=True, color="FFFFFF")
+            c.fill = PatternFill("solid", fgColor="4F46E5")
+    for col in ws.columns:
+        ws.column_dimensions[col[0].column_letter].width = min(60, max(10, max(len(str(c.value or "")) for c in col) + 3))
 
 
 def images_to_excel(paths, out):
@@ -200,17 +369,13 @@ def images_to_excel(paths, out):
     from openpyxl.drawing.image import Image as XLImage
     wb = Workbook()
     wb.remove(wb.active)
-    ocr_used = False
+    used = False
     for i, p in enumerate(paths, 1):
         ws = wb.create_sheet(f"Image {i}")
-        text = _ocr(p)
-        if text and text.strip():
-            ocr_used = True
-            for line in text.splitlines():
-                if line.strip():
-                    # split columns on 2+ spaces / tabs -> table-like cells
-                    import re
-                    ws.append(re.split(r"\s{2,}|\t", line.strip()))
+        boxes = _ocr_file(p)[0] if ocr_available() else []
+        if boxes:
+            used = True
+            _write_grid(ws, ocr_grid(boxes)[0])
         else:
             b, (w, h) = _norm_image(p)
             tmp = os.path.join(tempfile.gettempdir(), f"zpr_{i}.png")
@@ -219,7 +384,98 @@ def images_to_excel(paths, out):
             img.width, img.height = min(w, 800), min(w, 800) * h / w
             ws.add_image(img, "A1")
     wb.save(out)
-    return ocr_used
+    return used
+
+
+# ---------- scanned PDF helpers ----------
+def pdf_is_scanned(pdf):
+    with fitz.open(pdf) as d:
+        return sum(len(p.get_text().strip()) for p in d) < 20 * max(1, len(d))
+
+
+def _page_image(page, dpi=200):
+    pix = page.get_pixmap(matrix=fitz.Matrix(dpi / 72, dpi / 72), alpha=False)
+    return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+
+def ocr_document(doc, progress=None, dpi=200):
+    """Add an invisible text layer to pages that have no text (searchable / selectable)."""
+    n = 0
+    for i, page in enumerate(doc):
+        if progress:
+            progress(i, len(doc))
+        if len(page.get_text().strip()) >= 20:
+            continue
+        img = _page_image(page, dpi)
+        k = 72 / dpi
+        for b in ocr_boxes(img):
+            txt = "".join(ch if ord(ch) < 256 else "?" for ch in b["text"])
+            fs = max(3.0, (b["y1"] - b["y0"]) * k * 0.82)
+            wid = fitz.get_text_length(txt, "helv", fs)
+            target = (b["x1"] - b["x0"]) * k
+            if wid > 0 and target > 0:
+                fs = max(3.0, min(fs * 1.4, fs * target / wid))
+            pt = fitz.Point(b["x0"] * k, b["y1"] * k - (b["y1"] - b["y0"]) * k * 0.2) * page.derotation_matrix
+            page.insert_text(pt, txt, fontsize=fs, fontname="helv", render_mode=3)
+            n += 1
+    if progress:
+        progress(len(doc), len(doc))
+    return n
+
+
+def make_searchable(pdf, out, progress=None):
+    with fitz.open(pdf) as doc:
+        n = ocr_document(doc, progress)
+        doc.save(out, garbage=3, deflate=True)
+    return n
+
+
+def pdf_to_text(pdf, out):
+    parts = []
+    with fitz.open(pdf) as doc:
+        for i, page in enumerate(doc, 1):
+            t = page.get_text().strip()
+            if len(t) < 20 and ocr_available():
+                rows, _ = ocr_rows(ocr_boxes(_page_image(page)))
+                t = "\n".join("   ".join(c["text"] for c in r) for r in rows)
+            parts.append(f"----- Page {i} -----\n{t}\n")
+    with open(out, "w", encoding="utf-8") as f:
+        f.write("\n".join(parts))
+
+
+def add_watermark(pdf, out, text, opacity=0.18):
+    font_file = None
+    if any(ord(c) > 255 for c in text):
+        for p in (r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\tahoma.ttf",
+                  "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
+            if os.path.exists(p):
+                font_file = p
+                break
+    font = fitz.Font(fontfile=font_file) if font_file else fitz.Font("hebo")
+    with fitz.open(pdf) as doc:
+        for page in doc:
+            r = page.rect
+            diag = (r.width ** 2 + r.height ** 2) ** 0.5
+            unit = font.text_length(text, fontsize=1) or 1
+            fs = min(150, 0.62 * diag / unit)
+            c = fitz.Point(r.width / 2, r.height / 2)
+            tw = fitz.TextWriter(r, opacity=opacity, color=(0.45, 0.45, 0.5))
+            tw.append(fitz.Point(c.x - font.text_length(text, fontsize=fs) / 2, c.y + fs / 3), text, font=font, fontsize=fs)
+            tw.write_text(page, morph=(c, fitz.Matrix(45)), overlay=True)
+        doc.save(out, garbage=3, deflate=True)
+
+
+def add_page_numbers(pdf, out, position="bottom-center"):
+    with fitz.open(pdf) as doc:
+        total = len(doc)
+        for i, page in enumerate(doc, 1):
+            r = page.rect
+            box_w = r.width
+            al = {"left": 0, "center": 1, "right": 2}[position.split("-")[1]]
+            y = r.height - 34 if position.startswith("bottom") else 14
+            page.insert_textbox(fitz.Rect(36, y, box_w - 36, y + 22), f"Page {i} of {total}",
+                                fontsize=10, fontname="helv", color=(0.25, 0.25, 0.3), align=al)
+        doc.save(out, garbage=3, deflate=True)
 
 
 # ======================================================================
@@ -628,3 +884,20 @@ def unlock_pdf(pdf, out, password):
         if doc.needs_pass and not doc.authenticate(password):
             raise RuntimeError("Password galat hai.")
         doc.save(out, encryption=fitz.PDF_ENCRYPT_NONE, garbage=3, deflate=True)
+
+
+def ocr_bytes(data, progress=None):
+    doc = fitz.open("pdf", data)
+    n = ocr_document(doc, progress)
+    out = doc.tobytes(garbage=3, deflate=True)
+    doc.close()
+    return out, n
+
+
+def image_to_text(path, out):
+    boxes = _ocr_file(path)[0] if ocr_available() else []
+    rows, _ = ocr_rows(boxes)
+    lines = ["   ".join(c["text"] for c in r) for r in rows]
+    with open(out, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    return len(lines)

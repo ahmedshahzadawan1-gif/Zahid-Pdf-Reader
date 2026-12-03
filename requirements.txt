@@ -8,5 +8,5 @@ PySide6
 qtawesome
 pyttsx3
 pywin32
-pytesseract
+rapidocr-onnxruntime
 pyinstaller

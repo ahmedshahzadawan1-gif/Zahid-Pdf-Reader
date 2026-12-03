@@ -429,6 +429,8 @@ class PageView(QScrollArea):
             self.add_image(lab, pt)
         elif m == "erase":
             self.erase_at(lab, pt)
+        elif m == "redact":
+            self.drag_start = pt
 
     def on_move(self, lab, pt, down):
         m = self.mode
@@ -443,6 +445,12 @@ class PageView(QScrollArea):
                     self.sel = (lab.no, idxs)
                     lab.sel_rects = self.line_rects(lab.no, idxs)
                     lab.update()
+        elif m == "redact":
+            lab.setCursor(Qt.CrossCursor)
+            if down and lab is self.press_label and self.drag_start is not None:
+                lab.drag_rect = fitz.Rect(min(self.drag_start.x, pt.x), min(self.drag_start.y, pt.y),
+                                          max(self.drag_start.x, pt.x), max(self.drag_start.y, pt.y))
+                lab.update()
         elif m == "edit":
             lab.setCursor(Qt.IBeamCursor if self.block_at(lab.no, pt) else Qt.ArrowCursor)
         elif m in ("addtext", "image"):
@@ -452,6 +460,22 @@ class PageView(QScrollArea):
 
     def on_release(self, lab, pt):
         m = self.mode
+        if m == "redact" and self.drag_start is not None and lab is self.press_label:
+            r = lab.drag_rect
+            lab.drag_rect, self.drag_start = None, None
+            lab.update()
+            if r and r.width > 4 and r.height > 4:
+                from PySide6.QtWidgets import QMessageBox
+                if QMessageBox.question(self, "Redact", "Ye hissa hamesha ke liye hata kar black kar diya jayega.\nContinue?") == QMessageBox.Yes:
+                    self.modified.emit()
+                    page = self.doc[lab.no]
+                    page.add_redact_annot(r, fill=(0, 0, 0))
+                    try:
+                        page.apply_redactions(graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+                    except TypeError:
+                        page.apply_redactions()
+                    self.refresh_page(lab.no)
+            return
         if m in ("highlight", "underline", "strike") and self.sel and self.sel[0] == lab.no:
             self.annotate(lab.no, self.sel[1], m)
             self.clear_sel()
@@ -478,6 +502,16 @@ class PageView(QScrollArea):
         page = self.doc[no]
         quads = [r.quad for r in self.line_rects(no, idxs)]
         if not quads:
+            return
+        if kind == "redact":     # permanent black-out: the text is really removed from the file
+            for r in self.line_rects(no, idxs):
+                page.add_redact_annot(r + (-1, -1, 1, 1), fill=(0, 0, 0))
+            try:
+                page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+            except TypeError:
+                page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+            self.clear_sel()
+            self.refresh_page(no)
             return
         if kind == "highlight":
             a = page.add_highlight_annot(quads=quads)
