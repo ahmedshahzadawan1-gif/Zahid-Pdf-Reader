@@ -1,5 +1,7 @@
 """Backend tools for Zahid Pdf Reader (no GUI code here)."""
 import io, os, shutil, subprocess, sys, tempfile
+import re as _re0
+import copy
 import fitz  # PyMuPDF
 from PIL import Image
 
@@ -93,30 +95,301 @@ def pdf_to_ppt(pdf, out, editable=True):
 
 
 def pdf_to_excel(pdf, out):
+    """PDF -> Excel keeping the layout: table structure, merged cells, fills, borders, fonts, number formats."""
     from openpyxl import Workbook
     wb = Workbook()
     wb.remove(wb.active)
     with fitz.open(pdf) as doc:
         for i, page in enumerate(doc, 1):
             ws = wb.create_sheet(f"Page {i}")
-            rows = []
-            if len(page.get_text().strip()) < 20 and ocr_available():     # scanned page -> OCR table
+            if len(page.get_text().strip()) < 20 and ocr_available():       # scanned page -> OCR
                 grid, _ = ocr_grid(ocr_boxes(_page_image(page)))
-                rows = [[_to_value(c) if c else "" for c in r] for r in grid]
-                for r in rows:
-                    ws.append(r)
+                _write_grid(ws, grid)
                 continue
             try:
-                for t in page.find_tables().tables:
-                    rows.extend(t.extract())
-                    rows.append([])
+                _page_to_sheet(page, ws)
             except Exception:
-                pass
-            if not rows:
                 rows = [[ln] for ln in page.get_text().splitlines() if ln.strip()]
-            for r in rows:
-                ws.append([("" if c is None else c) for c in r])
+                for r in rows:
+                    ws.append(r)
     wb.save(out)
+
+
+_PAREN = _re0.compile(r"^\(\s*([\d,]+(?:\.\d+)?)\s*\)$")
+_PCT = _re0.compile(r"^[-+]?\d+(?:\.\d+)?\s*%$")
+
+
+def _num_cell(text):
+    """'4,500.50' -> (4500.5, '#,##0.00');  '(1,200)' -> (-1200, '#,##0;(#,##0)');  '12%' -> (0.12, '0%')"""
+    s = (text or "").strip()
+    if not s or len(s) > 22:
+        return None
+    m = _PAREN.match(s)
+    if m:
+        v = m.group(1).replace(",", "")
+        dec = len(v.split(".")[1]) if "." in v else 0
+        f = "#,##0" + ("." + "0" * dec if dec else "")
+        return -(float(v) if dec else int(v)), f"{f};({f})"
+    if _PCT.match(s):
+        v = float(s.replace("%", "").strip())
+        dec = len(s.replace("%", "").strip().split(".")[1]) if "." in s else 0
+        return v / 100, "0" + ("." + "0" * dec if dec else "") + "%"
+    if _num.match(s.replace(" ", "")):
+        t = s.replace(" ", "")
+        if len(t) > 1 and t[0] == "0" and "." not in t and "," not in t:
+            return None
+        v = t.replace(",", "")
+        dec = len(v.split(".")[1]) if "." in v else 0
+        val = float(v) if dec else int(v)
+        if "," in t:
+            return val, "#,##0" + ("." + "0" * dec if dec else "")
+        return val, ("0." + "0" * dec) if dec else "General"
+    return None
+
+
+def _xl_font_name(pdf_font):
+    f = (pdf_font or "").lower()
+    if _re0.search(r"cambria|caladea", f):
+        return "Cambria"
+    if _re0.search(r"times|serif|roman|georgia|garamond|palatino", f):
+        return "Times New Roman"
+    if _re0.search(r"cour|mono|consol", f):
+        return "Courier New"
+    if _re0.search(r"arial|helvet|liberation ?sans|dejavu", f):
+        return "Arial"
+    return "Calibri"
+
+
+def _hex(rgb):
+    return "%02X%02X%02X" % tuple(int(round(c * 255)) for c in rgb[:3])
+
+
+def _style_cell(cell, st, fill=None, border=False, align=None, wrap=False):
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    cell.font = Font(name=_xl_font_name(st.get("font")), size=max(7, min(22, round(st.get("size", 11) * 2) / 2)),
+                     bold=st.get("bold", False), italic=st.get("italic", False), color=st.get("color", "000000"))
+    if fill:
+        cell.fill = PatternFill("solid", fgColor=fill)
+    if border:
+        t = Side(style="thin", color="808080")
+        cell.border = Border(left=t, right=t, top=t, bottom=t)
+    cell.alignment = Alignment(horizontal=align, vertical="center", wrap_text=wrap)
+
+
+def _span_style(sp):
+    c = sp["color"]
+    return dict(font=sp["font"], size=sp["size"], bold=bool(sp["flags"] & 16) or "bold" in sp["font"].lower(),
+                italic=bool(sp["flags"] & 2) or "italic" in sp["font"].lower() or "oblique" in sp["font"].lower(),
+                color="%02X%02X%02X" % ((c >> 16) & 255, (c >> 8) & 255, c & 255))
+
+
+def _page_fills(page):
+    out = []
+    pa = page.rect.width * page.rect.height
+    try:
+        for d in page.get_drawings():
+            f = d.get("fill")
+            r = d.get("rect")
+            if f and r and 4 < r.width * r.height < pa * 0.85 and not all(x > 0.97 for x in f[:3]):
+                out.append((fitz.Rect(r), f))
+    except Exception:
+        pass
+    return out
+
+
+def _fill_at(fills, rect):
+    c = fitz.Point((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2)
+    best = None
+    for r, f in fills:
+        if r.contains(c) and (best is None or r.width * r.height < best[0].width * best[0].height):
+            best = (r, f)
+    return _hex(best[1]) if best else None
+
+
+def _cell_info(page, bbox):
+    """text, style and horizontal alignment of the text found inside a rectangle."""
+    spans, boxes = [], []
+    d = page.get_text("dict", clip=bbox)
+    for b in d["blocks"]:
+        if b["type"] != 0:
+            continue
+        for l in b["lines"]:
+            for sp in l["spans"]:
+                if sp["text"].strip():
+                    spans.append(sp)
+                    boxes.append(fitz.Rect(sp["bbox"]))
+    if not spans:
+        return "", None, None
+    u = boxes[0]
+    for r in boxes[1:]:
+        u |= r
+    left, right = u.x0 - bbox.x0, bbox.x1 - u.x1
+    w = bbox.width or 1
+    cx = (u.x0 + u.x1) / 2 - (bbox.x0 + bbox.x1) / 2
+    if abs(cx) < 0.06 * w and u.width < 0.9 * w:
+        al = "center"
+    elif right < left * 0.45 and u.width < 0.95 * w:
+        al = "right"
+    else:
+        al = "left"
+    return spans, _span_style(spans[0]), al
+
+
+def _page_to_sheet(page, ws):
+    from openpyxl.utils import get_column_letter
+    fills = _page_fills(page)
+    tabs = []
+    try:
+        tabs = [t for t in page.find_tables().tables if t.row_count >= 2 and t.col_count >= 2]
+    except Exception:
+        pass
+    tab_rects = [fitz.Rect(t.bbox) + (-2, -2, 2, 2) for t in tabs]
+    col_w = {}
+
+    def need_width(ci, chars):
+        col_w[ci] = max(col_w.get(ci, 8), min(70, chars))
+
+    # ---- free text (everything outside tables) -> chunks with style
+    chunks = []
+    for b in page.get_text("dict")["blocks"]:
+        if b["type"] != 0:
+            continue
+        for l in b["lines"]:
+            sp = [s for s in l["spans"] if s["text"].strip()]
+            if not sp:
+                continue
+            cur = None
+            for s in sorted(sp, key=lambda s: s["bbox"][0]):
+                r = fitz.Rect(s["bbox"])
+                if any(tr.contains(fitz.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)) for tr in tab_rects):
+                    continue
+                if cur and r.x0 - cur["x1"] < 0.9 * s["size"]:
+                    cur["text"] += s["text"]
+                    cur["x1"], cur["y0"], cur["y1"] = max(cur["x1"], r.x1), min(cur["y0"], r.y0), max(cur["y1"], r.y1)
+                else:
+                    cur = dict(x0=r.x0, y0=r.y0, x1=r.x1, y1=r.y1, text=s["text"], st=_span_style(s))
+                    chunks.append(cur)
+    for c in chunks:
+        c["text"] = c["text"].strip()
+    chunks = [c for c in chunks if c["text"]]
+    rows, mh = ocr_rows([dict(c, **{}) for c in chunks]) if chunks else ([], 10)
+    def style_of(cell):
+        return cell.get("st") or {}
+    # column clusters for free text
+    width = (max([c["x1"] for r in rows for c in r] or [1]) - min([c["x0"] for r in rows for c in r] or [0])) or 1
+    tol, cols = 0.35 * mh, []
+    for c in sorted((c for r in rows for c in r if (c["x1"] - c["x0"]) < 0.55 * width or len(r) > 1), key=lambda c: c["x0"]):
+        for col in cols:
+            if c["x0"] <= col[1] + tol and c["x1"] >= col[0] - tol:
+                col[0], col[1] = min(col[0], c["x0"]), max(col[1], c["x1"])
+                break
+        else:
+            cols.append([c["x0"], c["x1"]])
+    cols.sort()
+    merged = []
+    for c in cols:
+        if merged and c[0] <= merged[-1][1] + tol:
+            merged[-1][1] = max(merged[-1][1], c[1])
+        else:
+            merged.append(list(c))
+    cols = merged or [[0, width]]
+
+    def col_of(cell):
+        txt = cell["text"]
+        if _num_cell(txt) is not None:                       # numbers are right aligned: use overlap
+            mid = (cell["x0"] + cell["x1"]) / 2
+            return min(range(len(cols)), key=lambda i: 0 if cols[i][0] - tol <= mid <= cols[i][1] + tol
+                       else min(abs(mid - cols[i][0]), abs(mid - cols[i][1])))
+        idx = 0
+        for i, c in enumerate(cols):
+            if c[0] <= cell["x0"] + tol:
+                idx = i
+        return idx
+
+    # ---- order everything top -> bottom
+    items = [("row", r[0]["y0"] if r else 0, r) for r in rows] + [("tab", t.bbox[1], t) for t in tabs]
+    items.sort(key=lambda x: x[1])
+    cur_row, last_y = 1, None
+    for kind, y, obj in items:
+        if last_y is not None and y - last_y > 26:
+            cur_row += 1                                       # keep a blank line where the PDF has a gap
+        if kind == "row":
+            used = set()
+            for cell in obj:
+                ci = col_of(cell)
+                while ci in used:
+                    ci += 1
+                used.add(ci)
+                st = style_of(cell)
+                c = ws.cell(row=cur_row, column=ci + 1)
+                num = _num_cell(cell["text"])
+                if num:
+                    c.value, c.number_format = num
+                else:
+                    c.value = cell["text"]
+                _style_cell(c, st, fill=None, align="right" if num else None)
+                need_width(ci, (cell["x1"] - cell["x0"]) / 5.2 + 2 if len(obj) > 1 else min(18, len(cell["text"]) * 0.55 + 2))
+            last_y = obj[0]["y1"]
+            cur_row += 1
+        else:
+            t = obj
+            data = t.extract()
+            rws = t.rows
+            base = cur_row
+            claimed = set()
+            for r, row in enumerate(rws):
+                ws.row_dimensions[base + r].height = max(15, min(120, (row.bbox[3] - row.bbox[1]) * 0.95))
+                for ci, bb in enumerate(row.cells):
+                    if bb is None or (r, ci) in claimed:
+                        continue
+                    bb = fitz.Rect(bb)
+                    cs = 1
+                    while ci + cs < len(row.cells) and row.cells[ci + cs] is None:
+                        cs += 1
+                    rs = 1
+                    while r + rs < len(rws) and rws[r + rs].cells[ci] is None:
+                        rs += 1
+                    for rr in range(r, r + rs):
+                        for cc in range(ci, ci + cs):
+                            claimed.add((rr, cc))
+                    txt = (data[r][ci] if r < len(data) and ci < len(data[r]) else "") or ""
+                    txt = txt.strip()
+                    spans, st, al = _cell_info(page, bb)
+                    c = ws.cell(row=base + r, column=ci + 1)
+                    num = _num_cell(txt) if "\n" not in txt else None
+                    if num:
+                        c.value, c.number_format = num
+                    else:
+                        c.value = txt
+                    fill = _fill_at(fills, bb)
+                    _style_cell(c, st or dict(size=10), fill=fill, border=True,
+                                align=("right" if num and not al else al) or ("right" if num else None), wrap="\n" in txt or bb.width < 60)
+                    if cs > 1 or rs > 1:
+                        ws.merge_cells(start_row=base + r, start_column=ci + 1, end_row=base + r + rs - 1, end_column=ci + cs)
+                        for rr in range(r, r + rs):
+                            for cc in range(ci, ci + cs):
+                                ws.cell(row=base + rr, column=cc + 1).border = copy.copy(c.border)
+                                if fill:
+                                    ws.cell(row=base + rr, column=cc + 1).fill = copy.copy(c.fill)
+                    elif r == 0 or ci not in col_w:
+                        need_width(ci, bb.width / 5.2)
+            for ci in range(t.col_count):
+                widths = [fitz.Rect(rr.cells[ci]).width for rr in rws if ci < len(rr.cells) and rr.cells[ci] is not None]
+                if widths:
+                    need_width(ci, max(widths) / 5.2)
+            cur_row = base + len(rws)
+            last_y = t.bbox[3]
+    for ci, w in col_w.items():
+        ws.column_dimensions[get_column_letter(ci + 1)].width = w
+    ws.sheet_view.showGridLines = not tabs
+    try:                                   # print the whole width on one page
+        from openpyxl.worksheet.properties import PageSetupProperties
+        ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+        ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+        if len(col_w) > 6:
+            ws.page_setup.orientation = "landscape"
+    except Exception:
+        pass
 
 
 # ---------- Word / Excel / PowerPoint -> PDF ----------

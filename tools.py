@@ -150,7 +150,7 @@ TOOLS = [
     ("merge", "Merge PDF", "Join several PDFs into one file", "mdi6.call-merge", "#ec4899", PDF, True, t_merge, "PDF Tools"),
     ("split", "Split PDF", "Save every page as its own PDF", "mdi6.call-split", "#f59e0b", PDF, False, t_split, "PDF Tools"),
     ("compress", "Compress PDF", "Reduce the size of a PDF file", "mdi6.arrow-collapse-all", "#14b8a6", PDF, False, t_compress, "PDF Tools"),
-    ("ocr", "Scanned PDF to Searchable (OCR)", "Scanned PDF mein search, copy aur highlight chalane ke liye", "mdi6.text-recognition", "#06b6d4", PDF, False, t_ocr, "PDF Tools"),
+    ("ocr", "OCR Scanned PDF", "Scanned PDF mein search, copy aur highlight chalane ke liye", "mdi6.text-recognition", "#06b6d4", PDF, False, t_ocr, "PDF Tools"),
     ("pdf2txt", "PDF to Text", "Extract all text (scanned pages use OCR)", "mdi6.file-document-outline", "#64748b", PDF, False, t_pdf2txt, "PDF Tools"),
     ("watermark", "Add Watermark", "Stamp a diagonal text watermark on every page", "mdi6.water", "#0ea5e9", PDF, False, t_watermark, "PDF Tools"),
     ("pagenum", "Add Page Numbers", "Number every page of your PDF", "mdi6.numeric", "#f97316", PDF, False, t_pagenum, "PDF Tools"),

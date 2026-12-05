@@ -10,3 +10,4 @@ pyttsx3
 pywin32
 rapidocr-onnxruntime
 pyinstaller
+fonttools

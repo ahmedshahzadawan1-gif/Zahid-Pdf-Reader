@@ -1,4 +1,5 @@
-1. Is zip ko extract karein.
-2. GitHub repository > Add file > Upload files: extract folder ki saari files + "assets" folder drag-drop karein, Commit changes.
-3. .github/workflows/build.yml kholein > pencil icon > purana sab delete > build.yml (alag file) ka text paste > Commit changes.
-4. Actions tab > latest run > hara tick (10-15 min) > Artifacts > ZahidPdfReader-Setup > download > extract > install.
+Update ka tareeqa (build.yml ko chhoone ki zaroorat nahi):
+1. Zip extract karein.
+2. GitHub > Add file > Upload files: saari files + "assets" folder drag-drop (main.py, app_main.py, pdfview.py, converters.py, tools.py ... purani replace ho jayengi).
+   NAYI file: app_main.py - yeh zaroor upload karein.
+3. Commit changes > Actions mein hara tick > Artifacts > ZahidPdfReader-Setup > install.
